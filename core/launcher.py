@@ -1,0 +1,30 @@
+"""Open the official computer-practice page in an existing browser installation."""
+import os
+from pathlib import Path
+import subprocess
+
+URL = "https://www.chess.com/play/computer"
+
+
+def browser():
+    roots = ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")
+    for path in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"):
+        for key in roots:
+            if os.environ.get(key):
+                exe = Path(os.environ[key]) / path
+                if exe.is_file():
+                    return exe
+    raise FileNotFoundError("Open Chess.com in Chrome or Edge, then use Attach.")
+
+
+def browser_args(mode, area, panel_x):
+    if mode not in ("desktop", "web"):
+        raise ValueError("Choose desktop or web.")
+    width = max(640, panel_x - area.x() - 12)
+    return [f"--window-position={area.x()},{area.y()}", f"--window-size={width},{area.height()}",
+            *([f"--app={URL}"] if mode == "desktop" else ["--new-window", URL])]
+
+
+def open_practice(mode, area, panel_x):
+    # No remote debugging, profile modifications or access to browser storage.
+    subprocess.Popen([str(browser()), *browser_args(mode, area, panel_x)])

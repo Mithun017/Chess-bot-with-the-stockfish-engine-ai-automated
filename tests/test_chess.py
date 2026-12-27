@@ -1,0 +1,97 @@
+import threading
+import chess
+import pytest
+
+from core.coach import describe, insight, grade, evaluation
+from core.config import settings
+from core.game import parse_fen, Game, read_pgn, REVIEW
+from core.engine import connect, search
+from core.vision import transition, Uncertain
+from services.windows import Alerts
+from services.history import History
+
+
+@pytest.mark.parametrize("fen,uci,parts",[
+    (chess.STARTING_FEN, "g1f3",["white knight","g1","f3"]),
+    (chess.STARTING_FEN, "e2e4",["white pawn","e2","e4"]),
+    ("r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1","e1g1",["kingside","h1","f1"]),
+    ("r3k2r/8/8/8/8/8/8/R3K2R b KQkq - 0 1","e8c8",["queenside","a8","d8"]),
+    ("4k3/8/8/3pP3/8/8/8/4K3 w - d6 0 33","e5d6",["en passant","black pawn","d5"]),
+    ("7k/4P3/8/8/8/8/8/K7 w - - 0 1","e7e8q",["promote","queen","check"]),
+    ("7k/4P3/8/8/8/8/8/K7 w - - 0 1","e7e8n",["promote","knight"]),
+    ("7k/4P3/8/8/8/8/8/K7 w - - 0 1","e7e8r",["promote","rook"]),
+    ("7k/4P3/8/8/8/8/8/K7 w - - 0 1","e7e8b",["promote","bishop"]),
+    ("4k3/8/2n5/1B6/8/8/8/4K3 w - - 0 1","b5c6",["capture","black knight","check"]),
+    ("7k/8/5KQ1/8/8/8/8/8 w - - 0 1","g6g7",["Checkmate"])
+])
+def test_special_moves(fen,uci,parts):
+    b = parse_fen(fen)
+    m = b.parse_uci(uci)
+    text = describe(b,m)
+    assert all(p in text for p in parts)
+    after = b.copy()
+    after.push(m)
+    assert transition(b,after.piece_map())==m
+    assert b.fen(en_passant="fen")==fen
+
+
+def test_rules():
+    b = chess.Board("7k/5K2/6Q1/8/8/8/8/8 b - - 0 1")
+    assert b.is_stalemate()
+    b = chess.Board()
+    assert transition(b,b.piece_map()) is None
+    with pytest.raises(Uncertain):
+        transition(b,{})
+    for u in ["g1f3","g8f6","f3g1","f6g8"]*2:
+        b.push_uci(u)
+    assert b.can_claim_threefold_repetition()
+    for fen in ["8/8/8/8/8/8/8/8 w - - 0 1","4k3/8/8/8/8/8/8/4K3 w K - 0 1","8/8"]:
+        with pytest.raises(ValueError):
+            parse_fen(fen)
+
+
+def test_pgn_replay():
+    g = Game(REVIEW,review=read_pgn("1. e4 e5 2. Nf3 Nc6 3. Bb5 a6 *"))
+    g.go(4)
+    assert g.board.peek().uci()=="b8c6"
+    g.go(1)
+    assert g.board.ep_square==chess.E3
+    g.go(50)
+    assert g.board.peek().uci()=="a7a6"
+    assert len(list(read_pgn(g.pgn()).mainline_moves()))==6
+
+
+def test_notifications():
+    service = Alerts()
+    cfg = dict(voice=False,sound=False)
+    assert service.notify("first","",cfg)
+    assert not service.notify("first","",cfg)
+    assert service.notify("second","",cfg)
+
+
+def test_real_engine_and_history(tmp_path):
+    cfg = settings()
+    engine = connect(cfg)
+    try:
+        assert "Stockfish" in engine.id["name"]
+        board = chess.Board()
+        lines, duration = search(engine,board,"Fast",18,threading.Event())
+        assert len({x.pv[0] for x in lines})==3 and duration>0
+        for line in lines:
+            board.variation_san(line.pv)
+            assert line.depth>0
+        mate = chess.Board("7k/8/5KQ1/8/8/8/8/8 w - - 0 1")
+        forced,_ = search(engine,mate,"Fast",18,threading.Event())
+        assert forced[0].mate==1
+        assert insight(mate,forced[0].pv)[0]=="Checkmate"
+        assert evaluation(-forced[0].cp,-forced[0].mate)=="Mated in 1"
+        mark = grade(mate,forced[0].pv[0],forced[0],100000)
+        assert mark["quality"]=="Best move"
+        db = History(tmp_path/"test.sqlite")
+        mate.push(forced[0].pv[0])
+        db.record("Self-play","White","1-0",[mark],Game(initial=mate).pgn())
+        assert db.stats()[1]["Win"]==1
+        assert read_pgn(db.rows()[0][-1]).end().board().is_checkmate()
+        db.db.close()
+    finally:
+        engine.quit()

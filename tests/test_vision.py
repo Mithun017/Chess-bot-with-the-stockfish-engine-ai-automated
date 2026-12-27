@@ -1,0 +1,58 @@
+import chess
+import cv2
+import numpy as np
+import pytest
+from PyQt6.QtGui import QImage
+
+from core.external import verified
+from core.vision import Recognizer, transition, Uncertain
+from ui.board import Board, square_at
+
+
+@pytest.mark.parametrize("exe,url,title,labels", [
+    ("chrome.exe","https://www.chess.com/play/online","Play Computer - Chess.com",["Resign","bot"]),
+    ("other.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot"]),
+    ("msedge.exe","https://www.chess.com.evil/play/computer","Play Computer - Chess.com",["Resign","bot"]),
+    ("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["bot"]),
+    ("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot","Rated"]),
+    ("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot","Tournament"]),
+    ("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot","Game over"]),
+    ("chrome.exe","https://www.chess.com/play/computer","Live Chess - Chess.com",["Resign","bot"])
+])
+def test_unsupported(exe,url,title,labels):
+    assert not verified(exe,url,title,labels)
+
+
+def test_supported_metadata():
+    assert verified("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot"])
+
+
+def render(widget,board,white,n):
+    widget.resize(n,n)
+    widget.display(board,white)
+    image = widget.grab().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+    p = image.constBits()
+    p.setsize(image.sizeInBytes())
+    return cv2.cvtColor(np.frombuffer(p,np.uint8).reshape(image.height(),image.width(),4),cv2.COLOR_RGBA2BGR)
+
+
+@pytest.mark.parametrize("white",[True,False])
+def test_controlled_capture(qt,white):
+    assert square_at(0,0,white)==(chess.A8 if white else chess.H1)
+    b = chess.Board()
+    widget = Board(mini=True)
+    shot = render(widget,b,white,640)
+    rec = Recognizer(shot,white)
+    with pytest.raises(Uncertain):
+        Recognizer(shot,not white)
+    for uci,scale in zip(["e2e4","d7d5","e4d5","g8f6"],[1.25,1.5,1,.75]):
+        moved = b.copy()
+        moved.push_uci(uci)
+        frame = render(widget,moved,white,int(640*scale))
+        pieces = rec.read(frame)
+        assert transition(b,pieces).uci()==uci
+        b = moved
+    with pytest.raises(Uncertain):
+        Recognizer(np.zeros_like(shot),white)
+    with pytest.raises(Uncertain):
+        rec.read(shot[:200])

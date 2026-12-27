@@ -1,0 +1,381 @@
+import time
+import chess
+import win32gui
+from PyQt6.QtCore import Qt, QTimer, QObject
+from PyQt6.QtWidgets import QApplication, QMessageBox
+
+from core import config
+from core.engine import Engine
+from core.coach import grade, describe, side, evaluation
+from core.game import Game, MODES, SELF, VERSUS, REVIEW, EDIT, BOT, read_pgn
+from core.external import Monitor
+from core.launcher import open_practice
+from services.windows import Alerts, Hotkeys
+from services.history import History
+from ui.widgets import theme
+from ui.windows import Practice, Panel
+from ui.dialogs import Session, Dashboard, Settings, export
+
+
+class Controller(QObject):
+    def __init__(self, cfg, history=None, shortcuts=True, launch="local"):
+        super().__init__()
+        self.cfg = cfg
+        self.qt = QApplication.instance()
+        self.db = history or History()
+        self.alerts = Alerts()
+        self.monitor = Monitor()
+        self.monitor.update.connect(self.external)
+        self.watch = QTimer(self)
+        self.watch.timeout.connect(self.check_focus)
+        self.watch.start(120)
+        self.last_frame = 0
+        self.panel, self.practice = Panel(self), Practice(self)
+        self.engine = Engine(cfg)
+        self.engine.status.connect(self.panel.engine.setText)
+        self.engine.error.connect(self.error)
+        self.engine.result.connect(self.result)
+        self.hotkeys = Hotkeys([self.resume,self.pause,self.reanalyze,self.voice,self.hide_panel,self.calibrate])
+        self.shortcuts = shortcuts
+        self.qt.installNativeEventFilter(self.hotkeys)
+        self.closed = False
+        self.qt.aboutToQuit.connect(self.shutdown)
+        self.style()
+        area = self.qt.primaryScreen().availableGeometry()
+        h = min(860,area.height()-58)
+        w = min(h-111,area.width()-425)
+        self.panel.resize(376,h)
+        self.panel.move(area.right()-399,area.y()+10)
+        self.practice.resize(w,h)
+        self.practice.move(max(area.x(),area.right()-w-427),area.y()+10)
+        if launch=="local":
+            self.start(Game())
+        else:
+            self.start(Game(BOT))
+            if launch in ("desktop","web"):
+                self.open_chess(launch)
+
+    def open_chess(self, mode):
+        self.pause()
+        try:
+            screen = self.panel.screen().availableGeometry()
+            open_practice(mode,screen,self.panel.frameGeometry().left())
+        except OSError as exc:
+            self.panel.instruction.setText(str(exc))
+
+    def select_side(self, index):
+        if self.game.mode==BOT and self.white != (index==0):
+            self.start(Game(BOT,index==0))
+
+    def style(self):
+        self.qt.setStyleSheet(theme(self.cfg["light"]))
+        self.panel.setWindowOpacity(self.cfg["opacity"]/100)
+        self.panel.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.cfg["top"])
+        if self.shortcuts:
+            failed = self.hotkeys.register(self.cfg["keys"])
+            if failed:
+                QMessageBox.warning(self.panel,"Shortcut unavailable","Already reserved by Windows or another app. Choose different keys in Settings.\n" + ", ".join(failed))
+
+    def start(self, game):
+        self.monitor.stop()
+        self.templates = self.pending = self.cached = None
+        self.hwnd = None
+        self.paused = game.mode == BOT
+        self.verified = False
+        self.game, self.white = game, game.color
+        self.panel.setWindowTitle("Stockfish  ·  Chess.com bridge" if game.mode==BOT else "ChessMind AI")
+        self.panel.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, game.mode==BOT or self.cfg["top"])
+        self.panel.side.setCurrentIndex(int(not game.color))
+        if not self.engine.engine:
+            self.panel.engine.setText("Stockfish on standby" if game.mode==BOT else "Starting Stockfish…")
+        self.alerts.last = None
+        self.practice.setVisible(game.mode != BOT)
+        self.show_panel()
+        self.refresh(initial=True)
+
+    def reset(self):
+        self.engine.cancel()
+        self.current = []
+        self.alerts.silence()
+        self.panel.reset(self.game,self.white,self.paused)
+        if self.verified:
+            self.panel.session.setText("Bot verified   ·   Board detected   ·   Playing " + side(self.game.color))
+
+    def refresh(self,initial=False):
+        self.reset()
+        g,p = self.game,self.panel
+        b = g.board
+        outcome = b.outcome()
+        if outcome or g.result:
+            if outcome:
+                g.result = outcome.result()
+            reason = outcome.termination.name.replace("_"," ").title() if outcome else ("Claimed draw" if g.result=="1/2-1/2" else "Resignation")
+            title = f"{reason}   ·   {g.result}"
+            self.finish()
+            p.state(title,"purple" if b.is_checkmate() else "blue")
+            p.instruction.setText("Game complete" if g.mode in (VERSUS,SELF,BOT) else "End of position")
+        elif self.paused:
+            title = "Analysis paused"
+            p.state(title)
+            if g.mode == BOT:
+                p.state("Waiting for Chess.com")
+                p.instruction.setText("Start a computer game. Choose your side below and connect before either player moves." if not self.templates else "Focus the same game and use Resume to verify the board again.")
+                p.why.setText("Keep the whole board visible. Only verified bot games can receive advice.")
+        elif g.opponent:
+            title = "Stockfish is thinking…" if g.mode==VERSUS else "Waiting for the computer"
+            p.state(title,"blue")
+            if g.mode == VERSUS or self.pending:
+                self.engine.submit(b,self.cfg["mode"])
+        else:
+            title = side(b.turn)+" to move"
+            p.state("King in check  ·  Analyzing…" if b.is_check() else "Analyzing position…","red" if b.is_check() else "yellow")
+            mode = "Fast" if initial and not b.move_stack and b.fen()==chess.STARTING_FEN and self.cfg["mode"]=="Balanced" else self.cfg["mode"]
+            self.engine.submit(b,mode)
+        self.practice.refresh(g,self.white,not (g.result or g.opponent or g.mode in (REVIEW,BOT)),title)
+
+    def result(self, token, lines, duration):
+        g = self.game
+        if token != self.engine.generation or self.paused or self.closed or g.result:
+            return
+        if g.mode == BOT and (not self.verified or win32gui.GetForegroundWindow()!=self.hwnd):
+            self.pause()
+            return
+        self.assess(-lines[0].cp)
+        if g.opponent:
+            if g.mode == VERSUS:
+                g.board.push(lines[0].pv[0])
+                self.refresh()
+            return
+        self.current = lines
+        if g.mode == BOT:
+            self.cached = lines
+        key = (len(g.board.move_stack),g.board.fen())
+        sentence = self.panel.present(g,self.white,lines,duration,self.cfg['animations'] and key!=self.alerts.last)
+        try:
+            self.alerts.notify(key,sentence,self.cfg)
+        except RuntimeError as error:
+            self.panel.info.setText(str(error))
+
+    def error(self, token, message):
+        if token == self.engine.generation:
+            self.pause()
+            self.panel.instruction.setText(message)
+
+    def assess(self,after):
+        if self.pending:
+            b,m,line = self.pending
+            mark = grade(b,m,line,after)
+            self.game.grades.append(mark)
+            self.panel.show_grade(mark)
+            self.pending = None
+
+    def play(self,move):
+        g = self.game
+        if g.mode in (BOT,REVIEW) or g.result or g.opponent or move not in g.board.legal_moves:
+            return
+        self.advance(move,self.current)
+
+    def advance(self,move,lines):
+        g = self.game
+        if lines and not g.opponent:
+            self.pending = g.board.copy(),move,lines[0]
+        else:
+            self.pending = None
+        g.board.push(move)
+        if g.board.is_game_over():
+            self.assess(100000 if g.board.is_checkmate() else 0)
+        self.refresh()
+
+    def finish(self):
+        g = self.game
+        if g.mode == BOT:
+            self.monitor.stop()
+            self.verified = False
+        if not g.saved and g.mode in (VERSUS,SELF,BOT):
+            self.db.record(MODES[g.mode],side(g.color),g.result,g.grades,g.pgn())
+            g.saved = True
+
+    def resign(self):
+        if QMessageBox.question(self.practice,"Resign",f"Resign for {side(self.game.board.turn)} and save this game?") == QMessageBox.StandardButton.Yes:
+            self.game.result = "0-1" if self.game.board.turn else "1-0"
+            self.refresh()
+
+    def claim(self):
+        if self.game.board.can_claim_draw():
+            self.game.result = "1/2-1/2"
+            self.refresh()
+
+    def undo(self):
+        self.pending = None
+        self.game.undo()
+        if not self.game.saved:
+            self.game.result = None
+        self.refresh()
+
+    def step(self,n):
+        self.game.go(len(self.game.board.move_stack)+n)
+        self.game.result = None
+        self.refresh()
+
+    def branch(self):
+        self.start(Game(EDIT,self.game.color,self.game.board))
+
+    def flip(self):
+        self.white = not self.white
+        self.practice.board.white = self.panel.mini.white = self.white
+        self.panel.mini.update()
+        self.practice.refresh(self.game,self.white,self.practice.board.interactive,self.practice.turn.text())
+
+    def toggle(self):
+        self.resume() if self.paused else self.pause()
+
+    def pause(self):
+        if self.paused and self.game.mode!=BOT:
+            return
+        self.monitor.stop()
+        self.verified = False
+        self.paused = True
+        self.refresh()
+
+    def resume(self):
+        if not self.paused:
+            return
+        if self.game.mode == BOT:
+            if self.templates:
+                self.monitor.start(self.game.board,self.white,self.templates)
+                self.panel.state("Verifying session…","yellow")
+            else:
+                self.calibrate()
+            return
+        self.paused = False
+        self.refresh()
+
+    def reanalyze(self):
+        if self.paused:
+            self.resume()
+        elif not self.game.result:
+            self.refresh()
+
+    def calibrate(self):
+        if self.game.mode!=BOT:
+            self.panel.info.setText("Calibration is for Chess.com computer practice.")
+            return
+        self.pause()
+        answer = QMessageBox.question(self.panel,"Verify opening",
+            f"Confirm all 32 pieces are in their original positions, White to move, and you play {side(self.white)} at the bottom. Return to the browser within 5 seconds after confirming.")
+        if answer == QMessageBox.StandardButton.Yes:
+            self.start(Game(BOT,self.white))
+            game = self.game
+            self.panel.state("Focus your computer game within 5 seconds","yellow")
+            self.panel.instruction.setText("Return to the Chess.com board and leave the pieces in their starting positions.")
+            version = self.monitor.version
+            QTimer.singleShot(5000,lambda: self.monitor.start(game.board,self.white)
+                              if self.game is game and not self.closed and version==self.monitor.version else None)
+
+    def check_focus(self):
+        if self.verified and (win32gui.GetForegroundWindow()!=self.hwnd or time.monotonic()-self.last_frame>1.5):
+            self.pause()
+            self.panel.instruction.setText("Focus or board verification expired. Return to the game and resume.")
+
+    def external(self,version,event,data):
+        if version!=self.monitor.version or self.closed or self.game.mode!=BOT:
+            return
+        if event == "heartbeat":
+            self.last_frame = data
+            return
+        self.verified = False
+        self.paused = True
+        self.reset()
+        if event == "error":
+            self.monitor.stop()
+            self.panel.state("Board unavailable")
+            self.panel.instruction.setText(data)
+        elif event == "changing":
+            self.panel.state("Checking changed squares…","yellow")
+        elif event == "stable":
+            move,self.templates,self.hwnd = data
+            if win32gui.GetForegroundWindow()!=self.hwnd:
+                self.monitor.stop()
+                self.panel.state("Focus changed. Resume when ready.")
+                return
+            self.paused,self.verified = False,True
+            self.last_frame = time.monotonic()
+            if move:
+                self.advance(move,self.cached)
+                self.cached = None
+            else:
+                self.refresh()
+
+    def profile(self, mode):
+        self.cfg["mode"] = mode
+        config.save(self.cfg)
+        if not self.paused:
+            self.reanalyze()
+
+    def voice(self):
+        self.cfg["voice"] = not self.cfg["voice"]
+        self.alerts.silence()
+        config.save(self.cfg)
+        self.panel.info.setText("Voice on" if self.cfg["voice"] else "Voice off")
+
+    def settings(self):
+        dialog = Settings(self.panel,self.cfg)
+        if dialog.exec():
+            old = self.cfg["depth"]
+            self.cfg.update(dialog.changes)
+            config.save(self.cfg)
+            self.style()
+            self.show_panel()
+            if not self.cfg["voice"]:
+                self.alerts.silence()
+            if old!=self.cfg["depth"] and not self.paused:
+                self.reanalyze()
+
+    def lines(self):
+        b = self.game.board
+        if not self.current or self.game.mode == BOT:
+            return
+        text = "\n\n".join(f"{describe(b,line.pv[0])}\n{b.variation_san(line.pv[:8])}" for line in self.current)
+        QMessageBox.information(self.panel,"Stockfish continuations",text)
+
+    def show_panel(self):
+        self.panel.showNormal()
+        self.panel.raise_()
+
+    def hide_panel(self):
+        if self.panel.isVisible() and not self.panel.isMinimized():
+            if self.game.mode == BOT:
+                self.panel.showMinimized()
+            else:
+                self.panel.hide()
+        else:
+            self.show_panel()
+
+    def new(self):
+        dialog = Session(self.panel,self.game.board)
+        if dialog.exec():
+            self.start(dialog.game)
+
+    def local(self):
+        self.start(Game())
+
+    def history(self):
+        dialog = Dashboard(self.practice,self.db)
+        if dialog.exec():
+            data = dialog.rows[dialog.table.currentRow()]
+            self.start(Game(REVIEW,data[2]=="White",review=read_pgn(data[5])))
+
+    def export(self):
+        export(self.practice,self.game.pgn())
+
+    def shutdown(self):
+        if self.closed:
+            return
+        self.closed = True
+        self.watch.stop()
+        self.monitor.stop()
+        self.qt.removeNativeEventFilter(self.hotkeys)
+        self.hotkeys.clear()
+        self.alerts.silence()
+        self.engine.shutdown()
+        self.db.db.close()

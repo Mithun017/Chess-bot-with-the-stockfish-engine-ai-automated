@@ -1,0 +1,14 @@
+{
+  "mode": "Balanced",
+  "depth": 18,
+  "threads": 0,
+  "hash": 256,
+  "engine": "",
+  "sound": true,
+  "voice": false,
+  "animations": true,
+  "light": false,
+  "top": false,
+  "opacity": 100,
+  "keys": [6, 7, 8, 9, 10, 11]
+}

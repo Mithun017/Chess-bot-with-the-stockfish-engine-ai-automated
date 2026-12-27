@@ -1,0 +1,10 @@
+python-chess>=1.999
+opencv-python-headless>=4.10
+numpy>=2
+mss>=10.2
+PyQt6>=6.7
+pywin32>=308
+pyinstaller>=6.11
+pytest>=8
+psutil>=6
+uiautomation>=2.0.20
