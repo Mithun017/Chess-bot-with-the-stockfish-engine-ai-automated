@@ -27,6 +27,7 @@ def test_supported_metadata():
     assert verified("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot"])
     assert page_type("chrome.exe","https://www.chess.com/classroom/room1","Classroom - Chess.com")=="classroom"
     assert notation(["1.","d4","Nf6","2.","Nf3","d5"])==["d4","Nf6","Nf3","d5"]
+    assert notation(["1.","e4","b6","2.","♘c3","♗","b7","3.","\ue001Nf3","e6","Share"])==["e4","b6","Nc3","Bb7","Nf3","e6"]
     assert replay(["d4","Nf6","Nf3","d5"]).fullmove_number==3
     assert explorer_moves("https://www.chess.com/analysis/explorer?moveList=d4+Nf6&ply=2")==["d4","Nf6"]
     bot_rows = [
@@ -35,6 +36,13 @@ def test_supported_metadata():
         ("Resign","","",50000,False,""),
     ]
     assert len(position("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",bot_rows,"bot").move_stack)==2
+    bot_explorer_rows = [
+        ("Play Bots","","",50020,False,""),
+        ("Explorer","","",50005,False,"https://www.chess.com/analysis/explorer?moveList=e4+b6+Nc3+Bb7+Nf3+e6&ply=6"),
+        ("1.","","",50020,False,""),("e4","","",50020,False,""),("b6","","",50020,False,""),("...","","",50020,False,""),
+        ("Resign","","",50000,False,""),
+    ]
+    assert len(position("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",bot_explorer_rows,"bot").move_stack)==6
     cls_rows = [
         ("Analysis","","",50000,False,""),("Participants","","",50000,False,""),
         ("1.","","",50020,False,""),("e4","","",50020,False,""),("e5","","",50020,False,""),

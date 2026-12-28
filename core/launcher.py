@@ -8,7 +8,7 @@ URL = "https://www.chess.com/play/computer"
 
 def browser():
     roots = ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")
-    for path in ("Google/Chrome/Application/chrome.exe", "Microsoft/Edge/Application/msedge.exe"):
+    for path in ("Microsoft/Edge/Application/msedge.exe", "Google/Chrome/Application/chrome.exe"):
         for key in roots:
             if os.environ.get(key):
                 exe = Path(os.environ[key]) / path

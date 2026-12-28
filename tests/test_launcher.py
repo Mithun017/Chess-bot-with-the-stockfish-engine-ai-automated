@@ -2,11 +2,21 @@ import subprocess
 from pathlib import Path
 
 from PyQt6.QtCore import QRect
-from core.launcher import URL, browser_args
+from core.launcher import URL, browser, browser_args
 from core.config import settings
 from core.game import BOT
 from services.history import History
 from ui.controller import Controller
+
+
+def test_browser_prefers_edge(monkeypatch, tmp_path):
+    edge = tmp_path / "Microsoft/Edge/Application/msedge.exe"
+    chrome = tmp_path / "Google/Chrome/Application/chrome.exe"
+    for exe in (edge, chrome):
+        exe.parent.mkdir(parents=True)
+        exe.write_bytes(b"")
+    monkeypatch.setenv("ProgramFiles", str(tmp_path))
+    assert browser() == edge
 
 
 def test_browser_startup_modes():

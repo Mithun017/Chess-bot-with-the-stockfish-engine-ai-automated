@@ -38,7 +38,7 @@ def read_nodes(client, doc):
         item = items.GetElement(i)
         name = (item.CachedName or "").strip()
         link = ""
-        if name=="Explorer" and item.CachedControlType==50005:
+        if "explorer" in name.lower() and item.CachedControlType in (50000, 50005):
             link = item.GetCurrentPropertyValue(30045) or item.GetCurrentPropertyValue(30093)
         yield (name,item.CachedAutomationId or "",item.CachedClassName or "",
                item.CachedControlType,item.CachedIsOffscreen,link)

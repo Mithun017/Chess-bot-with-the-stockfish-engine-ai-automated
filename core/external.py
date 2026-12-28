@@ -37,19 +37,46 @@ def verified(exe, url, title, labels):
             and any(re.search(r'\b(bot|bots|computer)\b',s) for s in words))
 
 
+FIGURINES = str.maketrans({
+    "♔": "K", "♚": "K", "♕": "Q", "♛": "Q", "♖": "R", "♜": "R",
+    "♗": "B", "♝": "B", "♘": "N", "♞": "N", "♙": "", "♟": "",
+    "\u200b": "", "\ufeff": "",
+})
+MOVE_RE = re.compile(r"(?:[KQRBN]?[a-h1-8]{0,2}x?[a-h][1-8](?:=?[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?[!?]*")
+
+
+def _clean_label(text):
+    cleaned = "".join(ch for ch in text.translate(FIGURINES) if not ("\ue000" <= ch <= "\uf8ff"))
+    return cleaned.strip()
+
+
 def notation(labels):
     """Only accept a contiguous numbered main line, including offscreen scroll rows."""
-    start = next((i for i,s in enumerate(labels) if re.fullmatch(r"\d+\.",s)),None)
+    cleaned = [_clean_label(s) for s in labels]
+    start = next((i for i,s in enumerate(cleaned) if re.fullmatch(r"\d+\.",s)),None)
     if start is None:
         return None
     tokens = []
-    for text in labels[start:]:
+    pending_piece = ""
+    for text in cleaned[start:]:
+        if not text:
+            continue
         if re.fullmatch(r"\d+\.",text):
+            pending_piece = ""
             if len(tokens)%2 or int(text[:-1]) != len(tokens)//2+1:
                 raise ValueError("Incomplete move list. Return to the latest move.")
-        elif re.fullmatch(r"(?:[KQRBN]?[a-h1-8]{0,2}x?[a-h][1-8](?:=?[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?[!?]*",text):
+        elif text in ("K","Q","R","B","N"):
+            pending_piece = text
+        elif MOVE_RE.fullmatch(pending_piece + text):
+            tokens.append((pending_piece + text).rstrip("!?"))
+            pending_piece = ""
+        elif MOVE_RE.fullmatch(text):
             tokens.append(text.rstrip("!?"))
-        elif text:
+            pending_piece = ""
+        elif tokens:
+            # Stop at trailing UI labels after the move list.
+            break
+        else:
             raise ValueError("Move list is still updating.")
     if not tokens:
         raise ValueError("Waiting for the next move.")
@@ -96,7 +123,9 @@ def position(exe,url,title,rows,kind):
             raise ValueError("Waiting for active bot controls.")
     elif not {"analysis","participants"}<=visible or "resign" in visible:
         raise ValueError("Open a Classroom room and select Analysis.")
-    explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if name=="Explorer" and link),None)
+    explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if "explorer" in name.lower() and link),None)
+    if explorer is not None:
+        return replay(explorer)
     texts = []
     for name,_,_,typ,_,_ in rows:
         if typ==50000 and name.lower()=="resign":
@@ -116,13 +145,11 @@ def position(exe,url,title,rows,kind):
                 texts = texts[:i]
                 break
     listed = notation(texts)
-    if explorer is not None and listed is not None and explorer != listed:
-        raise ValueError("Move list changing. Waiting for matching history.")
-    if listed is None and explorer is None:
+    if listed is None:
         if kind!="bot" or "undo" not in visible or "show hint" not in visible or any(
                 re.search(r"\d+\.|[a-h][1-8]",t) for t in texts):
             raise ValueError("Waiting for a complete standard move list.")
-    return replay(explorer if explorer is not None else listed or [])
+    return replay(listed or [])
 
 
 def snapshot(hwnd,kind):
