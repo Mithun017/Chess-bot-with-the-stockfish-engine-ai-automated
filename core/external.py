@@ -88,8 +88,19 @@ def replay(tokens):
     for token in tokens:
         if board.is_game_over():
             raise ValueError("Move after end of game.")
-        move = board.parse_san(token)
-        if not move or not board.is_legal(move):
+        try:
+            move = board.parse_san(token)
+        except ValueError:
+            candidates = []
+            for piece in "KQRBN":
+                try:
+                    candidates.append(board.parse_san(piece + token))
+                except ValueError:
+                    pass
+            if len(candidates) != 1:
+                raise ValueError("Incomplete or invalid move history.")
+            move = candidates[0]
+        if not board.is_legal(move):
             raise ValueError("Incomplete or invalid move history.")
         board.push(move)
     return board
@@ -151,6 +162,12 @@ def position(exe,url,title,rows,kind):
     if listed is not None:
         if explorer is not None and len(explorer) >= len(listed):
             return replay(explorer)
+        if explorer is not None and len(explorer) < len(listed):
+            merged = explorer + listed[len(explorer):]
+            try:
+                return replay(merged)
+            except ValueError:
+                pass
         return replay(listed)
     if explorer is not None:
         return replay(explorer)
@@ -192,15 +209,21 @@ class Monitor(QObject):
     def run(self, version, stop, kind):
         import uiautomation as auto
         with auto.UIAutomationInitializerInThread():
-            stable = previous = message = None
+            stable = previous = message = last_hwnd = None
             while not stop.is_set():
-                hwnd = win32gui.GetForegroundWindow()
+                fg = win32gui.GetForegroundWindow()
+                title = win32gui.GetWindowText(fg) if fg else ""
+                if fg and "chess.com" in title.lower():
+                    hwnd = fg
+                elif last_hwnd and win32gui.IsWindow(last_hwnd) and not win32gui.IsIconic(last_hwnd):
+                    hwnd = last_hwnd
+                else:
+                    hwnd = fg
                 try:
                     board = snapshot(hwnd,kind)
                     if stop.is_set():
                         return
-                    if win32gui.GetForegroundWindow()!=hwnd:
-                        raise ValueError("Focus the Chess.com game.")
+                    last_hwnd = hwnd
                     key = hwnd,tuple(board.move_stack)
                     if key!=previous:
                         self.update.emit(version,"changing",None)
