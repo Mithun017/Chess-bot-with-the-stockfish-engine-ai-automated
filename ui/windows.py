@@ -137,7 +137,8 @@ class Panel(Window):
         row(self.bridge,label("YOUR SIDE","kicker"),None,self.side)
         self.calibrate = button("Sync moves",app.calibrate,True)
         self.bridge.addWidget(self.calibrate)
-        self.bridge.addWidget(button("Classroom  ·  Two devices",lambda: app.open_chess("classroom")))
+        row(self.bridge,button("Classroom  ·  Two devices",lambda: app.open_chess("classroom")),
+            button("Play Online",lambda: app.open_chess("online")))
         row(self.bridge,button("Desktop web app",lambda: app.open_chess("desktop")),
             button("Browser",lambda: app.open_chess("web")))
         self.local = button("Switch to local practice",app.local)

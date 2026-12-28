@@ -3,9 +3,9 @@ setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0" || exit /b 1
 set "mode=desktop"
 if "%~1"=="" goto prepare
-for %%M in (desktop web classroom attach local check) do if /i "%~1"=="%%M" set "mode=%%M"
+for %%M in (desktop web classroom online attach local check) do if /i "%~1"=="%%M" set "mode=%%M"
 if /i "%~1"=="%mode%" goto prepare
-echo Usage: run_project.bat [desktop^|web^|classroom^|attach^|local^|check]
+echo Usage: run_project.bat [desktop^|web^|classroom^|online^|attach^|local^|check]
 popd
 exit /b 2
 

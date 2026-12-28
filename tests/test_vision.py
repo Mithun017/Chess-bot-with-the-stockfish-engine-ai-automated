@@ -26,8 +26,14 @@ def test_unsupported(exe,url,title,labels):
 def test_supported_metadata():
     assert verified("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot"])
     assert page_type("chrome.exe","https://www.chess.com/classroom/room1","Classroom - Chess.com")=="classroom"
+    assert page_type("chrome.exe","https://www.chess.com/play/online","Play Chess - Chess.com")=="online"
+    assert page_type("msedge.exe","https://www.chess.com/play","Play Chess Online for FREE - 2 Player Chess - Chess.com")=="online"
+    assert page_type("msedge.exe","https://www.chess.com/game/live/123456789","Play Chess Online for FREE - 2 Player Chess - Chess.com")=="online"
+    assert page_type("msedge.exe","https://www.chess.com/game/123456789","Play Chess Online for FREE - 2 Player Chess - Chess.com")=="online"
     assert notation(["1.","d4","Nf6","2.","Nf3","d5"])==["d4","Nf6","Nf3","d5"]
     assert notation(["1.","e4","b6","2.","♘c3","♗","b7","3.","\ue001Nf3","e6","Share"])==["e4","b6","Nc3","Bb7","Nf3","e6"]
+    assert notation(["1.","e4","e5","0.4s","2.","\ue002f3","0.2s","\ue002c6","0.8s","3.","\ue003c4","Richieclimber (614) vs. mmn017 (610)"])==["e4","e5","f3","c6","c4"]
+    assert notation(["1.","e4","e5","2. ♘f3","Knight","c6","3.","♗ c4"])==["e4","e5","Nf3","Nc6","Bc4"]
     assert replay(["d4","Nf6","Nf3","d5"]).fullmove_number==3
     assert replay(["e4","d5","exd5","xd5"]).peek().uci()=="d8d5"
 
@@ -69,6 +75,24 @@ def test_replay_disambiguates_figurines_with_board_frame(qt):
         ("1.","","",50020,False,""),("e4","","",50020,False,""),("e5","","",50020,False,""),
     ]
     assert len(position("msedge.exe","https://www.chess.com/classroom/abc","Chess Classroom - Chess.com",cls_rows,"classroom").move_stack)==2
+    online_start_rows = [
+        ("New Game","","",50020,False,""),
+        ("Abort","","",50000,False,""),
+    ]
+    assert len(position("chrome.exe","https://www.chess.com/play/online","Play Chess - Chess.com",online_start_rows,"online").move_stack)==0
+    online_ply1_rows = [
+        ("1.","","",50020,False,""),("e4","","",50020,False,""),
+        ("Abort","","",50000,False,""),
+    ]
+    assert len(position("chrome.exe","https://www.chess.com/play/online","Play Chess - Chess.com",online_ply1_rows,"online").move_stack)==1
+    online_rows = [
+        ("Rated","","",50020,False,""),
+        ("1.","","",50020,False,""),("e4","","",50020,False,""),("c5","","",50020,False,""),
+        ("Resign","","",50000,False,""),
+    ]
+    assert len(position("msedge.exe","https://www.chess.com/play/online","Live Chess - Chess.com",online_rows,"online").move_stack)==2
+    with pytest.raises(ValueError):
+        position("chrome.exe","https://www.chess.com/play/online","Play Chess - Chess.com",[("Play","","",50000,False,"")],"online")
 
 
 def render(widget,board,white,n):

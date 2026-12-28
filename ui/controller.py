@@ -55,13 +55,13 @@ class Controller(QObject):
             self.start(Game())
         else:
             self.start(Game(BOT))
-            if launch in ("desktop","web","classroom"):
+            if launch in ("desktop","web","classroom","online"):
                 self.open_chess(launch)
             elif shortcuts:
                 self.resume()
 
     def open_chess(self, mode):
-        self.source = "classroom" if mode=="classroom" else "bot"
+        self.source = mode if mode in ("classroom","online") else "bot"
         self.start(Game(BOT,self.white))
         try:
             screen = self.panel.screen().availableGeometry()
@@ -111,7 +111,8 @@ class Controller(QObject):
         self.panel.reset(self.game,self.white,self.paused)
         if self.game.mode==BOT:
             self.panel.pause.setText("Pause" if self.watching else "Connect")
-            self.panel.session.setText(("Classroom" if self.source=="classroom" else "Play Bots")+"   ·   Playing "+side(self.white))
+            source_label = {"classroom":"Classroom","online":"Play Online"}.get(self.source,"Play Bots")
+            self.panel.session.setText(source_label+"   ·   Playing "+side(self.white))
         if self.verified:
             self.panel.session.setText(self.panel.session.text()+f"   ·   Move {self.game.board.fullmove_number}")
 
@@ -267,7 +268,7 @@ class Controller(QObject):
             return
         if self.game.mode == BOT:
             self.watching = True
-            self.monitor.start(self.source, self.white)
+            self.monitor.start(None, self.white)
             self.panel.pause.setText("Pause")
             self.panel.state("Checking Chess.com…","yellow")
             self.panel.instruction.setText("Focus the game window. Moves sync automatically.")
@@ -291,7 +292,7 @@ class Controller(QObject):
     def fresh(self):
         return (self.verified and self.hwnd and win32gui.IsWindow(self.hwnd)
                 and not win32gui.IsIconic(self.hwnd)
-                and time.monotonic()-self.last_frame<3.0)
+                and time.monotonic()-self.last_frame<8.0)
 
     def check_focus(self):
         if self.verified and not self.fresh():
@@ -303,14 +304,19 @@ class Controller(QObject):
         if event=="heartbeat":
             self.last_frame = data
             return
+        if event=="source":
+            if data in ("bot","classroom","online"):
+                self.source = data
+            return
         self.verified = False
         self.paused = True
-        self.reset()
         if event=="error":
+            self.reset()
             self.panel.state("Game finished" if data.startswith("Game finished") else "Waiting for Chess.com")
             self.panel.instruction.setText(data)
             self.panel.why.setText("Keep the practice page in front. The panel will reconnect automatically.")
         elif event=="changing":
+            self.reset()
             self.panel.state("Checking move history...","yellow")
         elif event=="stable":
             board,hwnd,stamp = data

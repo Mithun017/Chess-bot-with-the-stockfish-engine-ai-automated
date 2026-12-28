@@ -8,22 +8,32 @@ import chess
 import cv2
 import mss
 import numpy as np
+import psutil
 import win32gui
+import win32process
 from PyQt6.QtCore import QObject, pyqtSignal
 
 
 def page_type(exe, url, title):
-    if exe.lower() not in ("msedge.exe","chrome.exe") or "chess.com" not in title.lower():
+    if exe.lower() not in ("msedge.exe", "chrome.exe") or "chess.com" not in title.lower():
         return None
-    page = urlsplit(url)
-    if page.scheme != "https" or page.netloc not in ("www.chess.com","chess.com"):
-        return None
-    if page.path in ("/play/computer", "/play/computer/") and re.search(r'\b(computer|bots?)\b',title,re.I):
-        return "bot"
-    if re.fullmatch(r"/classroom(?:/[A-Za-z0-9_-]+)?/?",page.path) and "classroom" in title.lower():
-        return "classroom"
-    return None
 
+    page = urlsplit(url)
+
+    if page.scheme != "https" or page.netloc not in ("www.chess.com", "chess.com"):
+        return None
+
+    if page.path in ("/play/computer", "/play/computer/") and re.search(r'\b(computer|bots?)\b', title, re.I):
+        return "bot"
+
+    if re.fullmatch(r"/classroom(?:/[A-Za-z0-9_-]+)?/?", page.path) and "classroom" in title.lower():
+        return "classroom"
+
+    if (re.fullmatch(r"/play(?:/online(?:/[A-Za-z0-9_-]+)?)?/?", page.path)
+            or re.fullmatch(r"/game(?:/live|/daily)?/[A-Za-z0-9_-]+/?", page.path)):
+        return "online"
+
+    return None
 
 def supported_page(exe, url, title):
     return page_type(exe,url,title) is not None
@@ -43,25 +53,58 @@ def verified(exe, url, title, labels):
 FIGURINES = str.maketrans({
     "♔": "K", "♚": "K", "♕": "Q", "♛": "Q", "♖": "R", "♜": "R",
     "♗": "B", "♝": "B", "♘": "N", "♞": "N", "♙": "", "♟": "",
-    "\u200b": "", "\ufeff": "",
+    "\u200b": "", "\u200c": "", "\u200d": "", "\ufeff": "", "\ufe0e": "", "\ufe0f": "", "\xa0": " ",
 })
+PIECE_WORDS = {"king": "K", "queen": "Q", "rook": "R", "bishop": "B", "knight": "N", "pawn": ""}
 MOVE_RE = re.compile(r"(?:[KQRBN]?[a-h1-8]{0,2}x?[a-h][1-8](?:=?[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?[!?]*")
+_INTERSTITIAL_RE = re.compile(r"(?:\d+:\d+(?:\.\d+)?|\d+(?:\.\d+)?s|[+-]\d+(?:\.\d+)?|\.\.\.|[!?]+)")
 
 
 def _clean_label(text):
-    cleaned = "".join(ch for ch in text.translate(FIGURINES) if not ("\ue000" <= ch <= "\uf8ff"))
-    return cleaned.strip()
+    cleaned = "".join(ch for ch in text.translate(FIGURINES) if not ("\ue000" <= ch <= "\uf8ff")).strip()
+    if cleaned.lower() in PIECE_WORDS:
+        return PIECE_WORDS[cleaned.lower()]
+    if re.fullmatch(r"[KQRBN]\s+\S+", cleaned):
+        cleaned = re.sub(r"\s+", "", cleaned)
+    return cleaned
+
+
+def _expand_labels(labels):
+    expanded = []
+    for raw in labels:
+        text = _clean_label(raw)
+        if not text:
+            continue
+        m = re.fullmatch(r"(\d+\.)\s*(\S+)", text)
+        if m and (m.group(2) in ("K", "Q", "R", "B", "N") or MOVE_RE.fullmatch(m.group(2))):
+            expanded.extend((m.group(1), m.group(2)))
+        else:
+            expanded.append(text)
+    return expanded
+
+
+def _find_move_start(cleaned):
+    for i, s in enumerate(cleaned):
+        if not re.fullmatch(r"\d+\.", s):
+            continue
+        for nxt in cleaned[i + 1:i + 4]:
+            if nxt in ("K", "Q", "R", "B", "N") or MOVE_RE.fullmatch(nxt):
+                return i
+            if re.fullmatch(r"\d+\.", nxt):
+                break
+    return next((i for i, s in enumerate(cleaned) if re.fullmatch(r"\d+\.", s)), None)
 
 
 def notation(labels):
     """Only accept a contiguous numbered main line, including offscreen scroll rows."""
-    cleaned = [_clean_label(s) for s in labels]
-    start = next((i for i,s in enumerate(cleaned) if re.fullmatch(r"\d+\.",s)),None)
+    cleaned = _expand_labels(labels)
+    start = _find_move_start(cleaned)
     if start is None:
         return None
     tokens = []
     pending_piece = ""
-    for text in cleaned[start:]:
+    for i in range(start, len(cleaned)):
+        text = cleaned[i]
         if not text:
             continue
         if re.fullmatch(r"\d+\.",text):
@@ -77,6 +120,15 @@ def notation(labels):
             tokens.append(text.rstrip("!?"))
             pending_piece = ""
         elif tokens:
+            nxt_num = f"{len(tokens) // 2 + 1}."
+            lookahead = cleaned[i + 1:i + 8]
+            if (len(tokens) % 2 == 0 and nxt_num in lookahead) or (
+                _INTERSTITIAL_RE.fullmatch(text) and any(
+                    MOVE_RE.fullmatch(x) or x in ("K", "Q", "R", "B", "N") or re.fullmatch(r"\d+\.", x)
+                    for x in lookahead[:3]
+                )
+            ):
+                continue
             # Stop at trailing UI labels after the move list.
             break
         else:
@@ -180,19 +232,25 @@ def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
     visible = {name.lower() for name,_,_,_,hidden,_ in rows if not hidden}
     if visible & (ENDED-{"1-0","0-1","1/2-1/2","½-½"}) or (visible & ENDED and "resign" not in visible):
         raise ValueError("Game finished. Choose Rematch or New Bot on Chess.com.")
-    if visible & {"rated","tournament"}:
+    if kind != "online" and (visible & {"rated","tournament"}):
         raise ValueError("Unsupported game.")
     if kind=="bot":
         if not verified(exe,url,title,visible) or "play bots" not in visible:
             raise ValueError("Start a game in Play Bots. Waiting for active game controls.")
         if not any(name.lower()=="resign" and typ==50000 and not hidden for name,_,_,typ,hidden,_ in rows):
             raise ValueError("Waiting for active bot controls.")
-    elif not {"analysis","participants"}<=visible or "resign" in visible:
-        raise ValueError("Open a Classroom room and select Analysis.")
+    elif kind=="classroom":
+        if not {"analysis","participants"}<=visible or "resign" in visible:
+            raise ValueError("Open a Classroom room and select Analysis.")
+    elif kind=="online":
+        if not any(name.lower() in ("resign","abort") and typ==50000 and not hidden for name,_,_,typ,hidden,_ in rows):
+            raise ValueError("Start a game in Play Online. Waiting for active game controls.")
+    else:
+        raise ValueError("Unsupported Chess.com page type.")
     explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if "explorer" in name.lower() and link),None)
     texts = []
     for name,_,_,typ,_,_ in rows:
-        if typ==50000 and name.lower()=="resign":
+        if typ==50000 and name.lower() in ("resign","abort"):
             break
         if typ==50020 and name:
             texts.append(name)
@@ -226,10 +284,13 @@ def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
         return replay(listed, frame_fn, white, prev)
     if explorer is not None:
         return replay(explorer, frame_fn, white, prev)
-    if kind!="bot" or "undo" not in visible or "show hint" not in visible or any(
+    if kind=="bot" and "undo" in visible and "show hint" in visible and not any(
             re.search(r"\d+\.|[a-h][1-8]",t) for t in texts):
-        raise ValueError("Waiting for a complete standard move list.")
-    return replay([])
+        return replay([])
+    if kind=="online" and "abort" in visible and not any(
+            re.fullmatch(r"\d+\.",t.strip()) for t in texts):
+        return replay([])
+    raise ValueError("Waiting for a complete standard move list.")
 
 
 def _grab_board(rect):
@@ -243,7 +304,40 @@ def _grab_board(rect):
         return np.asarray(shot)[:, :, :3]
 
 
-def snapshot(hwnd,kind,white=True,prev=None):
+def _window_exe(hwnd):
+    try:
+        _, pid = win32process.GetWindowThreadProcessId(hwnd)
+        return psutil.Process(pid).name().lower() if pid else ""
+    except (psutil.Error, OSError):
+        return ""
+
+
+def _is_chess_browser(hwnd):
+    if not hwnd or not win32gui.IsWindow(hwnd) or not win32gui.IsWindowVisible(hwnd) or win32gui.IsIconic(hwnd):
+        return False
+    if "chess.com" not in win32gui.GetWindowText(hwnd).lower():
+        return False
+    return _window_exe(hwnd) in ("chrome.exe", "msedge.exe")
+
+
+def _find_chess_window(last_hwnd=None):
+    fg = win32gui.GetForegroundWindow()
+    if _is_chess_browser(fg):
+        return fg
+    if _is_chess_browser(last_hwnd):
+        return last_hwnd
+    found = []
+    def _collect(hwnd, _):
+        if _is_chess_browser(hwnd):
+            found.append(hwnd)
+    try:
+        win32gui.EnumWindows(_collect, None)
+    except Exception:
+        pass
+    return found[0] if found else fg
+
+
+def snapshot(hwnd,kind=None,white=True,prev=None):
     from core.access import browser_document, read_nodes
     client,doc,exe,url,title = browser_document(hwnd)
     if doc.CurrentIsOffscreen:
@@ -257,7 +351,9 @@ def snapshot(hwnd,kind,white=True,prev=None):
         if not cached_frame:
             cached_frame.append(_grab_board(board_rect))
         return cached_frame[0]
-    return position(exe,url,title,rows,kind,frame_fn,white,prev)
+    detected = page_type(exe,url,title)
+    target = kind or detected
+    return position(exe,url,title,rows,target,frame_fn,white,prev), detected
 
 
 class Monitor(QObject):
@@ -272,7 +368,7 @@ class Monitor(QObject):
         self.version += 1
         self.stop_event.set()
 
-    def start(self, kind, white=True):
+    def start(self, kind=None, white=True):
         self.stop()
         self.stop_event = threading.Event()
         threading.Thread(target=self.run,args=(self.version,self.stop_event,kind,white),daemon=True).start()
@@ -280,22 +376,20 @@ class Monitor(QObject):
     def run(self, version, stop, kind, white):
         import uiautomation as auto
         with auto.UIAutomationInitializerInThread():
-            stable = message = last_hwnd = prev_board = None
+            stable = message = last_hwnd = prev_board = last_kind = None
+            misses = 0
             while not stop.is_set():
-                fg = win32gui.GetForegroundWindow()
-                title = win32gui.GetWindowText(fg) if fg else ""
-                if fg and "chess.com" in title.lower():
-                    hwnd = fg
-                elif last_hwnd and win32gui.IsWindow(last_hwnd) and not win32gui.IsIconic(last_hwnd):
-                    hwnd = last_hwnd
-                else:
-                    hwnd = fg
+                hwnd = _find_chess_window(last_hwnd)
                 try:
-                    board = snapshot(hwnd,kind,white,prev_board if hwnd == last_hwnd else None)
+                    board, detected = snapshot(hwnd,kind,white,prev_board if hwnd == last_hwnd else None)
                     if stop.is_set():
                         return
+                    misses = 0
                     last_hwnd = hwnd
                     prev_board = board
+                    if detected != last_kind:
+                        last_kind = detected
+                        self.update.emit(version,"source",detected)
                     key = hwnd,tuple(board.move_stack)
                     if stable != key:
                         stable = key
@@ -303,12 +397,14 @@ class Monitor(QObject):
                         self.update.emit(version,"stable",(board,hwnd,time.monotonic()))
                     else:
                         self.update.emit(version,"heartbeat",time.monotonic())
-                    delay = .045
+                    delay = .025
                 except Exception as exc:
-                    stable = None
+                    misses += 1
                     note = str(exc) if isinstance(exc,ValueError) else "Waiting for the Chess.com window to finish loading."
-                    if note!=message:
-                        message = note
-                        self.update.emit(version,"error",note)
-                    delay = .35
+                    if stable is None or misses >= 3:
+                        stable = None
+                        if note!=message:
+                            message = note
+                            self.update.emit(version,"error",note)
+                    delay = .18
                 stop.wait(delay)

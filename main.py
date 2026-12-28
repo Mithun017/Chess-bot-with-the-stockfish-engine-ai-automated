@@ -39,7 +39,7 @@ def main():
     smoke = "--smoke" in sys.argv
     if smoke:
         cfg.update(sound=False, voice=False, animations=False)
-    mode = next((item for item in ("local","attach","web","desktop","classroom")
+    mode = next((item for item in ("local","attach","web","desktop","classroom","online")
                  if "--"+item in sys.argv), "desktop")
     controller = Controller(cfg,shortcuts=not smoke,launch="local" if smoke else mode)
     if smoke:
