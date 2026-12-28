@@ -43,6 +43,14 @@ def test_supported_metadata():
         ("Resign","","",50000,False,""),
     ]
     assert len(position("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",bot_explorer_rows,"bot").move_stack)==6
+    stale_explorer_rows = [
+        ("Play Bots","","",50020,False,""),
+        ("Explorer","","",50005,False,"https://www.chess.com/analysis/explorer?moveList=e4+b6&ply=2"),
+        ("1.","","",50020,False,""),("e4","","",50020,False,""),("b6","","",50020,False,""),
+        ("2.","","",50020,False,""),("♘c3","","",50020,False,""),("♗b7","","",50020,False,""),
+        ("Resign","","",50000,False,""),
+    ]
+    assert len(position("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",stale_explorer_rows,"bot").move_stack)==4
     cls_rows = [
         ("Analysis","","",50000,False,""),("Participants","","",50000,False,""),
         ("1.","","",50020,False,""),("e4","","",50020,False,""),("e5","","",50020,False,""),

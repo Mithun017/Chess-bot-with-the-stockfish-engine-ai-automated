@@ -290,7 +290,7 @@ class Controller(QObject):
 
     def fresh(self):
         return (self.verified and win32gui.GetForegroundWindow()==self.hwnd
-                and time.monotonic()-self.last_frame<1.2)
+                and time.monotonic()-self.last_frame<3.0)
 
     def check_focus(self):
         if self.verified and not self.fresh():
@@ -313,7 +313,7 @@ class Controller(QObject):
             self.panel.state("Checking move history...","yellow")
         elif event=="stable":
             board,hwnd,stamp = data
-            if time.monotonic()-stamp>1.2 or win32gui.GetForegroundWindow()!=hwnd:
+            if time.monotonic()-stamp>3.0 or win32gui.GetForegroundWindow()!=hwnd:
                 self.calibrate()
                 return
             self.paused,self.verified = False,True

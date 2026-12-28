@@ -124,8 +124,6 @@ def position(exe,url,title,rows,kind):
     elif not {"analysis","participants"}<=visible or "resign" in visible:
         raise ValueError("Open a Classroom room and select Analysis.")
     explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if "explorer" in name.lower() and link),None)
-    if explorer is not None:
-        return replay(explorer)
     texts = []
     for name,_,_,typ,_,_ in rows:
         if typ==50000 and name.lower()=="resign":
@@ -144,12 +142,22 @@ def position(exe,url,title,rows,kind):
             if word.lower() in {"analysis","games","explore","participants","room","chat","notes"}:
                 texts = texts[:i]
                 break
-    listed = notation(texts)
-    if listed is None:
-        if kind!="bot" or "undo" not in visible or "show hint" not in visible or any(
-                re.search(r"\d+\.|[a-h][1-8]",t) for t in texts):
-            raise ValueError("Waiting for a complete standard move list.")
-    return replay(listed or [])
+    listed = None
+    try:
+        listed = notation(texts)
+    except ValueError:
+        if explorer is None:
+            raise
+    if listed is not None:
+        if explorer is not None and len(explorer) >= len(listed):
+            return replay(explorer)
+        return replay(listed)
+    if explorer is not None:
+        return replay(explorer)
+    if kind!="bot" or "undo" not in visible or "show hint" not in visible or any(
+            re.search(r"\d+\.|[a-h][1-8]",t) for t in texts):
+        raise ValueError("Waiting for a complete standard move list.")
+    return replay([])
 
 
 def snapshot(hwnd,kind):

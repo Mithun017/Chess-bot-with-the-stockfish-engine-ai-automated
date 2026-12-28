@@ -12,7 +12,8 @@ def describe(board, move, past=False):
     piece = board.piece_at(move.from_square)
     a, b = name(move.from_square), name(move.to_square)
     color = side(piece.color)
-    kind = chess.piece_name(piece.piece_type)
+    raw_kind = chess.piece_name(piece.piece_type)
+    kind = "knight (horse)" if raw_kind == "knight" else raw_kind
     if board.is_castling(move):
         short = board.is_kingside_castling(move)
         flank = 'kingside' if short else 'queenside'

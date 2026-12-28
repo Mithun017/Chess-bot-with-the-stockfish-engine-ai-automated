@@ -245,9 +245,9 @@ class Panel(Window):
                 continue
             m = line.pv[0]
             score = evaluation(line.cp*sign,None if line.mate is None else line.mate*sign)
-            sentence = describe(b,m) if line is normal else "Avoid "+m.uci()[:2]+" → "+m.uci()[2:4]+"."
+            sentence = describe(b,m) if line is normal else "Avoid: " + describe(b,m)
             if line is bad and len(line.pv)>1:
                 reply = b.copy()
                 reply.push(m)
-                sentence += " Possible reply "+reply.san(line.pv[1])+"."
+                sentence += " Opponent reply: " + describe(reply,line.pv[1],past=True)
             w.setText(f"{title}    ·    {b.san(m)}    ·    {score}\n{sentence}")
