@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from PyQt6.QtGui import QImage
 
-from core.external import verified
+from core.external import verified, page_type, notation, replay, explorer_moves, position
 from core.vision import Recognizer, transition, Uncertain
 from ui.board import Board, square_at
 
@@ -25,6 +25,21 @@ def test_unsupported(exe,url,title,labels):
 
 def test_supported_metadata():
     assert verified("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot"])
+    assert page_type("chrome.exe","https://www.chess.com/classroom/room1","Classroom - Chess.com")=="classroom"
+    assert notation(["1.","d4","Nf6","2.","Nf3","d5"])==["d4","Nf6","Nf3","d5"]
+    assert replay(["d4","Nf6","Nf3","d5"]).fullmove_number==3
+    assert explorer_moves("https://www.chess.com/analysis/explorer?moveList=d4+Nf6&ply=2")==["d4","Nf6"]
+    bot_rows = [
+        ("Play Bots","","",50020,False,""),
+        ("1.","","",50020,False,""),("d4","","",50020,False,""),("Nf6","","",50020,False,""),
+        ("Resign","","",50000,False,""),
+    ]
+    assert len(position("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",bot_rows,"bot").move_stack)==2
+    cls_rows = [
+        ("Analysis","","",50000,False,""),("Participants","","",50000,False,""),
+        ("1.","","",50020,False,""),("e4","","",50020,False,""),("e5","","",50020,False,""),
+    ]
+    assert len(position("msedge.exe","https://www.chess.com/classroom/abc","Chess Classroom - Chess.com",cls_rows,"classroom").move_stack)==2
 
 
 def render(widget,board,white,n):

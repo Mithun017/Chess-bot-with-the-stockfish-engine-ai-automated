@@ -126,7 +126,7 @@ class Session(QDialog):
                 layout.addWidget(self.fen)
             elif i == BOT:
                 layout.addWidget(label("Experimental  /  Chrome or Edge", "title"))
-                layout.addWidget(label("Select your color and leave it at the bottom. Start a standard game against a computer on Chess.com. The opening position must be visible before either side moves.\n\nBring the browser to the foreground, then use the calibration shortcut and confirm the opening. Only sessions with verifiable browser and board accessibility data can connect. Google Play Games is unsupported.","",True))
+                layout.addWidget(label("Choose your color and bring the Chess.com Play Bots window to the front. Moves are read automatically from the standard game history. For two devices, use Classroom on the bridge panel.","",True))
                 layout.addWidget(button("Open Chess.com computer practice",self.open_site))
             else:
                 layout.addWidget(label("Play against Stockfish. Choose your side above. Click a piece and then its destination." if i == VERSUS else

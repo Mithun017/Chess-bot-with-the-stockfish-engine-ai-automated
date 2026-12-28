@@ -13,8 +13,10 @@ def test_browser_startup_modes():
     area = QRect(0, 0, 1536, 912)
     desktop = browser_args("desktop", area, 1150)
     web = browser_args("web", area, 1150)
+    classroom = browser_args("classroom", area, 1150)
     assert desktop[-1] == "--app=" + URL
     assert web[-2:] == ["--new-window", URL]
+    assert classroom[-2:] == ["--new-window", "https://www.chess.com/classroom"]
     assert "--window-size=1138,912" in desktop
 
 

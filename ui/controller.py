@@ -30,11 +30,14 @@ class Controller(QObject):
         self.watch.timeout.connect(self.check_focus)
         self.watch.start(120)
         self.last_frame = 0
+        self.watching = False
+        self.source = "bot"
         self.panel, self.practice = Panel(self), Practice(self)
         self.engine = Engine(cfg)
         self.engine.status.connect(self.panel.engine.setText)
         self.engine.error.connect(self.error)
         self.engine.result.connect(self.result)
+        self.engine.compared.connect(self.compared)
         self.hotkeys = Hotkeys([self.resume,self.pause,self.reanalyze,self.voice,self.hide_panel,self.calibrate])
         self.shortcuts = shortcuts
         self.qt.installNativeEventFilter(self.hotkeys)
@@ -52,20 +55,27 @@ class Controller(QObject):
             self.start(Game())
         else:
             self.start(Game(BOT))
-            if launch in ("desktop","web"):
+            if launch in ("desktop","web","classroom"):
                 self.open_chess(launch)
+            elif shortcuts:
+                self.resume()
 
     def open_chess(self, mode):
-        self.pause()
+        self.source = "classroom" if mode=="classroom" else "bot"
+        self.start(Game(BOT,self.white))
         try:
             screen = self.panel.screen().availableGeometry()
             open_practice(mode,screen,self.panel.frameGeometry().left())
+            self.resume()
         except OSError as exc:
             self.panel.instruction.setText(str(exc))
 
     def select_side(self, index):
         if self.game.mode==BOT and self.white != (index==0):
+            reconnect = self.watching
             self.start(Game(BOT,index==0))
+            if reconnect:
+                self.resume()
 
     def style(self):
         self.qt.setStyleSheet(theme(self.cfg["light"]))
@@ -78,7 +88,8 @@ class Controller(QObject):
 
     def start(self, game):
         self.monitor.stop()
-        self.templates = self.pending = self.cached = None
+        self.watching = False
+        self.pending = self.cached = None
         self.hwnd = None
         self.paused = game.mode == BOT
         self.verified = False
@@ -98,8 +109,11 @@ class Controller(QObject):
         self.current = []
         self.alerts.silence()
         self.panel.reset(self.game,self.white,self.paused)
+        if self.game.mode==BOT:
+            self.panel.pause.setText("Pause" if self.watching else "Connect")
+            self.panel.session.setText(("Classroom" if self.source=="classroom" else "Play Bots")+"   ·   Playing "+side(self.white))
         if self.verified:
-            self.panel.session.setText("Bot verified   ·   Board detected   ·   Playing " + side(self.game.color))
+            self.panel.session.setText(self.panel.session.text()+f"   ·   Move {self.game.board.fullmove_number}")
 
     def refresh(self,initial=False):
         self.reset()
@@ -119,13 +133,13 @@ class Controller(QObject):
             p.state(title)
             if g.mode == BOT:
                 p.state("Waiting for Chess.com")
-                p.instruction.setText("Start a computer game. Choose your side below and connect before either player moves." if not self.templates else "Focus the same game and use Resume to verify the board again.")
-                p.why.setText("Keep the whole board visible. Only verified bot games can receive advice.")
+                p.instruction.setText("Choose your side and focus the Chess.com game." if self.watching else "Choose your side and select Connect.")
+                p.why.setText("Use Classroom to share a practice board with your other device.")
         elif g.opponent:
-            title = "Stockfish is thinking…" if g.mode==VERSUS else "Waiting for the computer"
+            title = "Stockfish is thinking…" if g.mode==VERSUS else "Waiting for "+side(b.turn)
             p.state(title,"blue")
             if g.mode == VERSUS or self.pending:
-                self.engine.submit(b,self.cfg["mode"])
+                self.engine.submit(b,self.cfg["mode"],compare=False)
         else:
             title = side(b.turn)+" to move"
             p.state("King in check  ·  Analyzing…" if b.is_check() else "Analyzing position…","red" if b.is_check() else "yellow")
@@ -137,8 +151,8 @@ class Controller(QObject):
         g = self.game
         if token != self.engine.generation or self.paused or self.closed or g.result:
             return
-        if g.mode == BOT and (not self.verified or win32gui.GetForegroundWindow()!=self.hwnd):
-            self.pause()
+        if g.mode == BOT and not self.fresh():
+            self.check_focus()
             return
         self.assess(-lines[0].cp)
         if g.opponent:
@@ -155,6 +169,13 @@ class Controller(QObject):
             self.alerts.notify(key,sentence,self.cfg)
         except RuntimeError as error:
             self.panel.info.setText(str(error))
+
+    def compared(self,token,normal,bad):
+        if token!=self.engine.generation or self.closed or self.paused or not self.current:
+            return
+        if self.game.mode==BOT and not self.fresh():
+            return
+        self.panel.compare(self.game,normal,bad)
 
     def error(self, token, message):
         if token == self.engine.generation:
@@ -190,7 +211,10 @@ class Controller(QObject):
         g = self.game
         if g.mode == BOT:
             self.monitor.stop()
+            self.watching = False
             self.verified = False
+            if self.source=="classroom":
+                return
         if not g.saved and g.mode in (VERSUS,SELF,BOT):
             self.db.record(MODES[g.mode],side(g.color),g.result,g.grades,g.pgn())
             g.saved = True
@@ -227,12 +251,13 @@ class Controller(QObject):
         self.practice.refresh(self.game,self.white,self.practice.board.interactive,self.practice.turn.text())
 
     def toggle(self):
-        self.resume() if self.paused else self.pause()
+        self.resume() if self.paused and not self.watching else self.pause()
 
     def pause(self):
         if self.paused and self.game.mode!=BOT:
             return
         self.monitor.stop()
+        self.watching = False
         self.verified = False
         self.paused = True
         self.refresh()
@@ -241,11 +266,11 @@ class Controller(QObject):
         if not self.paused:
             return
         if self.game.mode == BOT:
-            if self.templates:
-                self.monitor.start(self.game.board,self.white,self.templates)
-                self.panel.state("Verifying session…","yellow")
-            else:
-                self.calibrate()
+            self.watching = True
+            self.monitor.start(self.source)
+            self.panel.pause.setText("Pause")
+            self.panel.state("Checking Chess.com…","yellow")
+            self.panel.instruction.setText("Focus the game window. Moves sync automatically.")
             return
         self.paused = False
         self.refresh()
@@ -258,53 +283,55 @@ class Controller(QObject):
 
     def calibrate(self):
         if self.game.mode!=BOT:
-            self.panel.info.setText("Calibration is for Chess.com computer practice.")
+            self.panel.info.setText("Connect from the Chess.com practice panel.")
             return
         self.pause()
-        answer = QMessageBox.question(self.panel,"Verify opening",
-            f"Confirm all 32 pieces are in their original positions, White to move, and you play {side(self.white)} at the bottom. Return to the browser within 5 seconds after confirming.")
-        if answer == QMessageBox.StandardButton.Yes:
-            self.start(Game(BOT,self.white))
-            game = self.game
-            self.panel.state("Focus your computer game within 5 seconds","yellow")
-            self.panel.instruction.setText("Return to the Chess.com board and leave the pieces in their starting positions.")
-            version = self.monitor.version
-            QTimer.singleShot(5000,lambda: self.monitor.start(game.board,self.white)
-                              if self.game is game and not self.closed and version==self.monitor.version else None)
+        self.resume()
+
+    def fresh(self):
+        return (self.verified and win32gui.GetForegroundWindow()==self.hwnd
+                and time.monotonic()-self.last_frame<1.2)
 
     def check_focus(self):
-        if self.verified and (win32gui.GetForegroundWindow()!=self.hwnd or time.monotonic()-self.last_frame>1.5):
-            self.pause()
-            self.panel.instruction.setText("Focus or board verification expired. Return to the game and resume.")
+        if self.verified and not self.fresh():
+            self.calibrate()
 
     def external(self,version,event,data):
-        if version!=self.monitor.version or self.closed or self.game.mode!=BOT:
+        if version!=self.monitor.version or self.closed or not self.watching or self.game.mode!=BOT:
             return
-        if event == "heartbeat":
+        if event=="heartbeat":
             self.last_frame = data
             return
         self.verified = False
         self.paused = True
         self.reset()
-        if event == "error":
-            self.monitor.stop()
-            self.panel.state("Board unavailable")
+        if event=="error":
+            self.panel.state("Game finished" if data.startswith("Game finished") else "Waiting for Chess.com")
             self.panel.instruction.setText(data)
-        elif event == "changing":
-            self.panel.state("Checking changed squares…","yellow")
-        elif event == "stable":
-            move,self.templates,self.hwnd = data
-            if win32gui.GetForegroundWindow()!=self.hwnd:
-                self.monitor.stop()
-                self.panel.state("Focus changed. Resume when ready.")
+            self.panel.why.setText("Keep the practice page in front. The panel will reconnect automatically.")
+        elif event=="changing":
+            self.panel.state("Checking move history...","yellow")
+        elif event=="stable":
+            board,hwnd,stamp = data
+            if time.monotonic()-stamp>1.2 or win32gui.GetForegroundWindow()!=hwnd:
+                self.calibrate()
                 return
             self.paused,self.verified = False,True
-            self.last_frame = time.monotonic()
-            if move:
-                self.advance(move,self.cached)
-                self.cached = None
+            self.last_frame = stamp
+            old = self.game.board.move_stack
+            moves = board.move_stack
+            same = self.hwnd==hwnd and moves[:len(old)]==old
+            self.hwnd = hwnd
+            if same and len(moves)==len(old)+1:
+                self.advance(moves[-1],self.cached)
             else:
+                if not same:
+                    self.game = Game(BOT,self.white)
+                    self.alerts.last = None
+                self.pending = None
+                self.game.board = board
                 self.refresh()
+            self.cached = None
 
     def profile(self, mode):
         self.cfg["mode"] = mode
@@ -354,7 +381,10 @@ class Controller(QObject):
     def new(self):
         dialog = Session(self.panel,self.game.board)
         if dialog.exec():
+            self.source = "bot"
             self.start(dialog.game)
+            if dialog.game.mode==BOT:
+                self.resume()
 
     def local(self):
         self.start(Game())

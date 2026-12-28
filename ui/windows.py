@@ -119,7 +119,7 @@ class Panel(Window):
         self.best.addWidget(self.why)
         self.alts = card(area)
         self.lines_button = button("Lines",app.lines)
-        row(self.alts,label("ALTERNATIVES","kicker"),None,self.lines_button)
+        row(self.alts,label("COMPARE MOVES","kicker"),None,self.lines_button)
         self.alt = [label("","",True) for _ in range(2)]
         for w in self.alt:
             self.alts.addWidget(w)
@@ -135,8 +135,9 @@ class Panel(Window):
         self.side.addItems(["White","Black"])
         self.side.currentIndexChanged.connect(app.select_side)
         row(self.bridge,label("YOUR SIDE","kicker"),None,self.side)
-        self.calibrate = button("Connect to computer game",app.calibrate,True)
+        self.calibrate = button("Sync moves",app.calibrate,True)
         self.bridge.addWidget(self.calibrate)
+        self.bridge.addWidget(button("Classroom  ·  Two devices",lambda: app.open_chess("classroom")))
         row(self.bridge,button("Desktop web app",lambda: app.open_chess("desktop")),
             button("Browser",lambda: app.open_chess("web")))
         self.local = button("Switch to local practice",app.local)
@@ -183,7 +184,7 @@ class Panel(Window):
         self.brand.setText("Stockfish bridge" if game.mode==BOT else "ChessMind AI")
         self.bridge.parentWidget().setVisible(game.mode==BOT and paused)
         self.local.setVisible(game.mode == BOT and paused)
-        self.calibrate.setText("Reconnect from opening" if b.move_stack else "Connect to computer game")
+        self.calibrate.setText("Sync moves")
         if b.move_stack:
             temp = b.copy()
             m = temp.pop()
@@ -220,14 +221,8 @@ class Panel(Window):
         self.why.setText(why)
         self.info.setText(f"Depth {best.depth}   ·   {duration:.2f} s   ·   {position(cp)}")
         self.alts.parentWidget().show()
-        for i,w in enumerate(self.alt,1):
-            w.setVisible(i < len(lines))
-            if i < len(lines):
-                line = lines[i]
-                alt = line.pv[0]
-                score = evaluation(line.cp*sign, None if line.mate is None else line.mate*sign)
-                w.setText(f"{i+1}.  {b.san(alt)}    ·    {score}\n{describe(b,alt)}")
-                w.setToolTip(describe(b,alt))
+        self.alt[0].setText("Normal   ·   Comparing moves…")
+        self.alt[1].setText("Blunder   ·   Checking possible mistakes…")
         if mate:
             self.state(evaluation(cp,mate) + ("  ·  In check" if b.is_check() else ""), "purple")
         elif b.is_check():
@@ -239,3 +234,20 @@ class Panel(Window):
         if animate:
             self.animation.start()
         return sentence
+
+    def compare(self,game,normal,bad):
+        b = game.board
+        sign = 1 if game.pov==b.turn else -1
+        for w,line,title in zip(self.alt,(normal,bad),("Normal","Avoid · Blunder")):
+            if line is None:
+                w.setText("Normal   ·   No close alternative found" if w is self.alt[0]
+                          else "Blunder   ·   None confirmed in this search")
+                continue
+            m = line.pv[0]
+            score = evaluation(line.cp*sign,None if line.mate is None else line.mate*sign)
+            sentence = describe(b,m) if line is normal else "Avoid "+m.uci()[:2]+" → "+m.uci()[2:4]+"."
+            if line is bad and len(line.pv)>1:
+                reply = b.copy()
+                reply.push(m)
+                sentence += " Possible reply "+reply.san(line.pv[1])+"."
+            w.setText(f"{title}    ·    {b.san(m)}    ·    {score}\n{sentence}")

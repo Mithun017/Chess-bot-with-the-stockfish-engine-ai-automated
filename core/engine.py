@@ -39,11 +39,10 @@ def connect(cfg):
         raise
 
 
-def search(engine, board, mode, target, cancelled):
-    seconds = {"Fast": .5, "Balanced": 1.6, "Deep": 7.0}[mode]
-    depth = target if mode != 'Deep' else target + 6
+def analyse(engine, board, seconds, depth, cancelled, count=3, roots=None):
     start = time.monotonic()
-    with engine.analysis(board, chess.engine.Limit(time=seconds, depth=depth), multipv=3) as stream:
+    with engine.analysis(board, chess.engine.Limit(time=seconds, depth=depth),
+                         multipv=count,root_moves=roots) as stream:
         for _ in stream:
             if cancelled.is_set():
                 stream.stop()
@@ -58,8 +57,38 @@ def search(engine, board, mode, target, cancelled):
     return lines, time.monotonic() - start
 
 
+def search(engine, board, mode, target, cancelled):
+    seconds = {"Fast": .23, "Balanced": 1.6, "Deep": 7.0}[mode]
+    return analyse(engine,board,seconds,target + (6 if mode == 'Deep' else 0),cancelled)
+
+
+def comparison(engine, board, lines, cancelled):
+    """Screen legal moves, then recheck the weakest candidate beside the top choice."""
+    best = lines[0]
+    count = board.legal_moves.count()
+    if count < 2:
+        return None, None
+    screen, _ = analyse(engine, board, .32, 7, cancelled, count)
+    if cancelled.is_set():
+        return None, None
+    candidates = {line.pv[0]:line for line in screen+lines if line.pv[0]!=best.pv[0]}
+    normal = next((line for line in lines[1:] if best.cp-line.cp<=90),None)
+    others = [line for line in candidates.values() if line!=normal]
+    if not others:
+        return normal, None
+    worst = min(others,key=lambda line:line.cp)
+    pair,_ = analyse(engine, board, .16, 14, cancelled, 2, [best.pv[0],worst.pv[0]])
+    scores = {line.pv[0]:line for line in pair}
+    confirmed = scores.get(worst.pv[0])
+    reference = scores.get(best.pv[0])
+    if not confirmed or not reference or min(reference.cp,best.cp)-confirmed.cp<=200:
+        return normal,None
+    return normal,confirmed
+
+
 class Engine(QObject):
     result = pyqtSignal(int, object, float)
+    compared = pyqtSignal(int,object,object)
     status = pyqtSignal(str)
     error = pyqtSignal(int, str)
 
@@ -80,11 +109,11 @@ class Engine(QObject):
             self.pending = None
             self.cancelled.set()
 
-    def submit(self, board, mode):
+    def submit(self, board, mode, compare=True):
         with self.cv:
             self.cancel()
             self.cancelled = threading.Event()
-            self.pending = self.generation, board.copy(), mode, self.cancelled
+            self.pending = self.generation, board.copy(), mode, self.cancelled,compare
             self.cv.notify()
             return self.generation
 
@@ -95,7 +124,7 @@ class Engine(QObject):
                     self.cv.wait_for(lambda: self.pending or self.closing)
                     if self.closing:
                         return
-                    token, board, mode, flag = self.pending
+                    token, board, mode, flag, compare = self.pending
                     self.pending = None
                 try:
                     if not self.engine:
@@ -106,6 +135,10 @@ class Engine(QObject):
                     lines, duration = search(self.engine, board, mode, self.cfg["depth"], flag)
                     if not flag.is_set():
                         self.result.emit(token, lines, duration)
+                        if compare and not flag.is_set():
+                            normal, bad = comparison(self.engine,board,lines,flag)
+                            if not flag.is_set():
+                                self.compared.emit(token,normal,bad)
                 except Exception as exc:
                     self.disconnect()
                     self.status.emit("Engine offline")

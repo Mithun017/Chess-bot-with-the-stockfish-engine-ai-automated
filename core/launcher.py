@@ -18,11 +18,11 @@ def browser():
 
 
 def browser_args(mode, area, panel_x):
-    if mode not in ("desktop", "web"):
+    if mode not in ("desktop", "web","classroom"):
         raise ValueError("Choose desktop or web.")
     width = max(640, panel_x - area.x() - 12)
     return [f"--window-position={area.x()},{area.y()}", f"--window-size={width},{area.height()}",
-            *([f"--app={URL}"] if mode == "desktop" else ["--new-window", URL])]
+            *([f"--app={URL}"] if mode == "desktop" else ["--new-window", "https://www.chess.com/classroom" if mode=="classroom" else URL])]
 
 
 def open_practice(mode, area, panel_x):

@@ -1,99 +1,140 @@
-"""Opt-in, read-only Windows accessibility bridge. No browser scripting."""
+"""Read only verified practice documents. Rebuild every position from legal history."""
+import re
 import threading
 import time
-import re
+from urllib.parse import urlsplit, parse_qs
 
+import chess
 import win32gui
-import win32process
-import psutil
 from PyQt6.QtCore import QObject, pyqtSignal
 
 
+def page_type(exe, url, title):
+    if exe.lower() not in ("msedge.exe","chrome.exe") or "chess.com" not in title.lower():
+        return None
+    page = urlsplit(url)
+    if page.scheme != "https" or page.netloc not in ("www.chess.com","chess.com"):
+        return None
+    if page.path in ("/play/computer", "/play/computer/") and re.search(r'\b(computer|bots?)\b',title,re.I):
+        return "bot"
+    if re.fullmatch(r"/classroom(?:/[A-Za-z0-9_-]+)?/?",page.path) and "classroom" in title.lower():
+        return "classroom"
+    return None
+
+
 def supported_page(exe, url, title):
-    if exe.lower() not in ("msedge.exe","chrome.exe"):
-        return False
-    if url not in ("https://www.chess.com/play/computer","https://chess.com/play/computer",
-                   "https://www.chess.com/play/computer/","https://chess.com/play/computer/"):
-        return False
-    if not re.search(r'\b(computer|bots?)\b', title.lower()) or "chess.com" not in title.lower():
-        return False
-    return True
+    return page_type(exe,url,title) is not None
+
+
+ENDED = {"game over","play again","rematch","checkmate","stalemate","1-0","0-1","1/2-1/2","½-½"}
 
 
 def verified(exe, url, title, labels):
-    if not supported_page(exe,url,title):
-        return False
     words = {s.lower().strip() for s in labels}
-    if words & {"rated","tournament","game over","play again","rematch","checkmate","stalemate"}:
+    if words & (ENDED | {"rated","tournament"}):
         return False
-    return "resign" in words and any(re.search(r'\b(bot|bots|computer)\b',s) for s in words)
+    return (page_type(exe,url,title) == "bot" and "resign" in words
+            and any(re.search(r'\b(bot|bots|computer)\b',s) for s in words))
 
 
-def document_url(doc, auto):
-    value = doc.GetPattern(auto.PatternId.ValuePattern)
-    return value.Value if value else doc.GetLegacyIAccessiblePattern().Value
+def notation(labels):
+    """Only accept a contiguous numbered main line, including offscreen scroll rows."""
+    start = next((i for i,s in enumerate(labels) if re.fullmatch(r"\d+\.",s)),None)
+    if start is None:
+        return None
+    tokens = []
+    for text in labels[start:]:
+        if re.fullmatch(r"\d+\.",text):
+            if len(tokens)%2 or int(text[:-1]) != len(tokens)//2+1:
+                raise ValueError("Incomplete move list. Return to the latest move.")
+        elif re.fullmatch(r"(?:[KQRBN]?[a-h1-8]{0,2}x?[a-h][1-8](?:=?[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?[!?]*",text):
+            tokens.append(text.rstrip("!?"))
+        elif text:
+            raise ValueError("Move list is still updating.")
+    if not tokens:
+        raise ValueError("Waiting for the next move.")
+    return tokens
 
 
-def locate(auto):
-    hwnd = win32gui.GetForegroundWindow()
-    _,pid = win32process.GetWindowThreadProcessId(hwnd)
-    exe = psutil.Process(pid).name()
-    title = win32gui.GetWindowText(hwnd)
-    if exe.lower() not in ("chrome.exe","msedge.exe") or "chess.com" not in title.lower():
-        raise ValueError("Focus a Chrome or Edge computer game and recalibrate.")
-    root = auto.ControlFromHandle(hwnd)
-    doc = root.DocumentControl(searchDepth=16)
-    if not doc.Exists(.4,.1) or doc.IsOffscreen:
-        raise ValueError("Browser document unavailable.")
-    url = document_url(doc,auto)
-    if not supported_page(exe,url,title) or doc.GetParentControl() is None:
-        raise ValueError("Computer practice URL or title unverified.")
-    parent = doc.GetParentControl()
-    while parent:
-        if parent.ControlTypeName == 'DocumentControl':
-            raise ValueError("Embedded document rejected.")
-        if parent.NativeWindowHandle == hwnd:
+def replay(tokens):
+    board = chess.Board()
+    for token in tokens:
+        if board.is_game_over():
+            raise ValueError("Move after end of game.")
+        move = board.parse_san(token)
+        if not move or not board.is_legal(move):
+            raise ValueError("Incomplete or invalid move history.")
+        board.push(move)
+    return board
+
+
+def explorer_moves(link):
+    parsed = urlsplit(link)
+    if parsed.scheme!="https" or parsed.netloc!="www.chess.com" or parsed.path!="/analysis/explorer":
+        return None
+    query = parse_qs(parsed.query,keep_blank_values=True)
+    if "moveList" not in query:
+        return None
+    moves = query["moveList"][0].split()
+    if query.get("ply") != [str(len(moves))]:
+        raise ValueError("Return to the latest move to reconnect.")
+    return moves
+
+
+def position(exe,url,title,rows,kind):
+    if page_type(exe,url,title)!=kind:
+        raise ValueError("Focus the matching Chess.com practice page.")
+    visible = {name.lower() for name,_,_,_,hidden,_ in rows if not hidden}
+    if visible & (ENDED-{"1-0","0-1","1/2-1/2","½-½"}) or (visible & ENDED and "resign" not in visible):
+        raise ValueError("Game finished. Choose Rematch or New Bot on Chess.com.")
+    if visible & {"rated","tournament"}:
+        raise ValueError("Unsupported game.")
+    if kind=="bot":
+        if not verified(exe,url,title,visible) or "play bots" not in visible:
+            raise ValueError("Start a game in Play Bots. Waiting for active game controls.")
+        if not any(name.lower()=="resign" and typ==50000 and not hidden for name,_,_,typ,hidden,_ in rows):
+            raise ValueError("Waiting for active bot controls.")
+    elif not {"analysis","participants"}<=visible or "resign" in visible:
+        raise ValueError("Open a Classroom room and select Analysis.")
+    explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if name=="Explorer" and link),None)
+    texts = []
+    for name,_,_,typ,_,_ in rows:
+        if typ==50000 and name.lower()=="resign":
             break
-        parent = parent.GetParentControl()
-    if not parent:
-        raise ValueError("No matching top-level browser.")
-    labels, boards = [], []
-    for i,(node,_) in enumerate(auto.WalkControl(doc,maxDepth=22)):
-        if i > 850:
-            raise ValueError("Page structure unsupported.")
-        if node.IsOffscreen:
-            continue
-        if node.ControlTypeName in ("ButtonControl","TextControl","HyperlinkControl","HeadingControl"):
-            labels.append(node.Name)
-        if node.AutomationId in ("board-play-computer","board-vs-personalities","board-vs-computer") or node.Name.lower() in ("chessboard","chess board"):
-            box = node.BoundingRectangle
-            w,h = box.right-box.left,box.bottom-box.top
-            if w>=240 and abs(w-h)<=3:
-                boards.append((node,(box.left,box.top,box.right,box.bottom)))
-    if not verified(exe,url,title,labels) or len(boards)!=1:
-        raise ValueError("Cannot verify an active bot and one accessible board. Use local practice.")
-    return hwnd,doc,url,boards[0],title
+        if typ==50020 and name:
+            texts.append(name)
+    if kind=="bot" and "Play Bots" in texts:
+        texts = texts[texts.index("Play Bots")+1:]
+    if kind=="classroom":
+        # Read the first numbered line, excluding analysis tabs and controls.
+        start = next((i for i,t in enumerate(texts) if t=="1."),None)
+        if start is None:
+            raise ValueError("Make the first move in a standard Classroom game.")
+        texts = texts[start:]
+        for i,word in enumerate(texts):
+            if word.lower() in {"analysis","games","explore","participants","room","chat","notes"}:
+                texts = texts[:i]
+                break
+    listed = notation(texts)
+    if explorer is not None and listed is not None and explorer != listed:
+        raise ValueError("Move list changing. Waiting for matching history.")
+    if listed is None and explorer is None:
+        if kind!="bot" or "undo" not in visible or "show hint" not in visible or any(
+                re.search(r"\d+\.|[a-h][1-8]",t) for t in texts):
+            raise ValueError("Waiting for a complete standard move list.")
+    return replay(explorer if explorer is not None else listed or [])
 
 
-def unobstructed(hwnd, rect):
-    if win32gui.GetForegroundWindow()!=hwnd or win32gui.IsIconic(hwnd):
-        return False
-    l,t,r,b = rect
-    import win32api
-    if not any(bounds[0]<=l<r<=bounds[2] and bounds[1]<=t<b<=bounds[3]
-               for _,_,bounds in win32api.EnumDisplayMonitors()):
-        return False
-    x,y,u,v = win32gui.GetWindowRect(hwnd)
-    if not (x<=l<r<=u and y<=t<b<=v):
-        return False
-    above = win32gui.GetWindow(hwnd,3)  # GW_HWNDPREV
-    while above:
-        if win32gui.IsWindowVisible(above) and not win32gui.IsIconic(above):
-            x,y,u,v = win32gui.GetWindowRect(above)
-            if max(x,l)<min(u,r) and max(y,t)<min(v,b):
-                return False
-        above = win32gui.GetWindow(above,3)
-    return True
+def snapshot(hwnd,kind):
+    from core.access import browser_document, read_nodes
+    client,doc,exe,url,title = browser_document(hwnd)
+    if doc.CurrentIsOffscreen:
+        raise ValueError("Restore the Chess.com window.")
+    rows = list(read_nodes(client,doc))
+    if (doc.CurrentIsOffscreen or win32gui.GetWindowText(hwnd)!=title or
+            (doc.GetCurrentPropertyValue(30045) or doc.GetCurrentPropertyValue(30093))!=url):
+        raise ValueError("Practice page changed.")
+    return position(exe,url,title,rows,kind)
 
 
 class Monitor(QObject):
@@ -108,64 +149,38 @@ class Monitor(QObject):
         self.version += 1
         self.stop_event.set()
 
-    def start(self, board, white, templates=None):
+    def start(self, kind):
         self.stop()
         self.stop_event = threading.Event()
-        threading.Thread(target=self.run,args=(self.version,self.stop_event,board.copy(),white,templates),
-                         daemon=True).start()
+        threading.Thread(target=self.run,args=(self.version,self.stop_event,kind),daemon=True).start()
 
-    def run(self, version, stop, b, white, templates):
-        try:
-            import uiautomation as auto
-            import mss
-            import numpy as np
-            from core.vision import Recognizer, transition, Uncertain
-            with auto.UIAutomationInitializerInThread(), mss.MSS() as capture:
-                hwnd,doc,url,(node,rect),title = locate(auto)
-                last_scan = time.monotonic()
-                changed = True
-                candidate, count, errors = None,0,0
-                while not stop.is_set():
-                    if time.monotonic()-last_scan > 2:
-                        handle,doc,url,(node,rect),title = locate(auto)
-                        if handle!=hwnd:
-                            raise ValueError("Browser changed.")
-                        last_scan = time.monotonic()
-                    box = node.BoundingRectangle
-                    rect = (box.left,box.top,box.right,box.bottom)
-                    if (not unobstructed(hwnd,rect) or node.IsOffscreen or doc.IsOffscreen
-                            or document_url(doc,auto)!=url or win32gui.GetWindowText(hwnd)!=title
-                            or abs(rect[2]-rect[0]-rect[3]+rect[1])>3 or rect[2]-rect[0]<240):
-                        raise ValueError("Board obscured or session changed. Monitoring stopped.")
+    def run(self, version, stop, kind):
+        import uiautomation as auto
+        with auto.UIAutomationInitializerInThread():
+            stable = previous = message = None
+            while not stop.is_set():
+                hwnd = win32gui.GetForegroundWindow()
+                try:
+                    board = snapshot(hwnd,kind)
                     if stop.is_set():
                         return
-                    frame = np.asarray(capture.grab(rect))
-                    if not templates:
-                        templates = Recognizer(frame,white)
-                    try:
-                        move = transition(b,templates.read(frame))
-                        errors = 0
-                    except Uncertain:
-                        errors += 1
-                        if errors >= 6:
-                            raise
-                        move = "unsettled"
-                    if move and not changed:
-                        changed = True
+                    if win32gui.GetForegroundWindow()!=hwnd:
+                        raise ValueError("Focus the Chess.com game.")
+                    key = hwnd,tuple(board.move_stack)
+                    if key!=previous:
                         self.update.emit(version,"changing",None)
-                    if changed:
-                        count = count+1 if move==candidate else 1
-                        candidate = move
-                        if count>=2 and move!="unsettled":
-                            if move:
-                                b.push(move)
-                            self.update.emit(version,"stable",(move,templates,hwnd))
-                            if b.is_game_over():
-                                return
-                            changed,count = False,0
-                    if not changed:
+                        previous,stable,message = key,None,None
+                    elif stable!=key:
+                        stable = key
+                        self.update.emit(version,"stable",(board,hwnd,time.monotonic()))
+                    else:
                         self.update.emit(version,"heartbeat",time.monotonic())
-                    stop.wait(.18)
-        except Exception as exc:
-            if not stop.is_set():
-                self.update.emit(version,"error",str(exc)[:160])
+                    delay = .095
+                except Exception as exc:
+                    previous = stable = None
+                    note = str(exc) if isinstance(exc,ValueError) else "Waiting for the Chess.com window to finish loading."
+                    if note!=message:
+                        message = note
+                        self.update.emit(version,"error",note)
+                    delay = .45
+                stop.wait(delay)
