@@ -5,6 +5,9 @@ import time
 from urllib.parse import urlsplit, parse_qs
 
 import chess
+import cv2
+import mss
+import numpy as np
 import win32gui
 from PyQt6.QtCore import QObject, pyqtSignal
 
@@ -83,24 +86,76 @@ def notation(labels):
     return tokens
 
 
-def replay(tokens):
+def _square_energy(frame, sq, white):
+    h, w = frame.shape[:2]
+    tw, th = w / 8.0, h / 8.0
+    file, rank = chess.square_file(sq), chess.square_rank(sq)
+    c = file if white else 7 - file
+    r = 7 - rank if white else rank
+    mx, my = max(3, int(tw * 0.16)), max(3, int(th * 0.16))
+    x1, x2 = int(c * tw) + mx, int((c + 1) * tw) - mx
+    y1, y2 = int(r * th) + my, int((r + 1) * th) - my
+    if x2 <= x1 or y2 <= y1:
+        return 0.0
+    gray = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray, cv2.CV_32F).var())
+
+
+def _disambiguate(board, token, frame_fn, white):
+    candidates = []
+    if re.fullmatch(r"[a-h][1-8][+#]?", token):
+        try:
+            candidates.append(board.parse_san(token))
+        except ValueError:
+            pass
+    for piece in "KQRBN":
+        try:
+            candidates.append(board.parse_san(piece + token))
+        except ValueError:
+            pass
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1 and frame_fn is not None:
+        frame = frame_fn()
+        if frame is not None:
+            return min(candidates, key=lambda m: _square_energy(frame, m.from_square, white))
+    return None
+
+
+def replay(tokens, frame_fn=None, white=True, prev=None):
+    if prev is not None and len(tokens) >= len(prev.move_stack):
+        try:
+            board = prev.copy()
+            for token in tokens[len(prev.move_stack):]:
+                if board.is_game_over():
+                    raise ValueError("Move after end of game.")
+                move = None
+                if frame_fn is not None and re.fullmatch(r"[a-h][1-8][+#]?", token):
+                    move = _disambiguate(board, token, frame_fn, white)
+                if move is None:
+                    try:
+                        move = board.parse_san(token)
+                    except ValueError:
+                        move = _disambiguate(board, token, frame_fn, white)
+                if not move or not board.is_legal(move):
+                    raise ValueError("Incomplete or invalid move history.")
+                board.push(move)
+            return board
+        except ValueError:
+            pass
     board = chess.Board()
     for token in tokens:
         if board.is_game_over():
             raise ValueError("Move after end of game.")
-        try:
-            move = board.parse_san(token)
-        except ValueError:
-            candidates = []
-            for piece in "KQRBN":
-                try:
-                    candidates.append(board.parse_san(piece + token))
-                except ValueError:
-                    pass
-            if len(candidates) != 1:
-                raise ValueError("Incomplete or invalid move history.")
-            move = candidates[0]
-        if not board.is_legal(move):
+        move = None
+        if frame_fn is not None and re.fullmatch(r"[a-h][1-8][+#]?", token):
+            move = _disambiguate(board, token, frame_fn, white)
+        if move is None:
+            try:
+                move = board.parse_san(token)
+            except ValueError:
+                move = _disambiguate(board, token, frame_fn, white)
+        if not move or not board.is_legal(move):
             raise ValueError("Incomplete or invalid move history.")
         board.push(move)
     return board
@@ -119,7 +174,7 @@ def explorer_moves(link):
     return moves
 
 
-def position(exe,url,title,rows,kind):
+def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
     if page_type(exe,url,title)!=kind:
         raise ValueError("Focus the matching Chess.com practice page.")
     visible = {name.lower() for name,_,_,_,hidden,_ in rows if not hidden}
@@ -161,32 +216,48 @@ def position(exe,url,title,rows,kind):
             raise
     if listed is not None:
         if explorer is not None and len(explorer) >= len(listed):
-            return replay(explorer)
+            return replay(explorer, frame_fn, white, prev)
         if explorer is not None and len(explorer) < len(listed):
             merged = explorer + listed[len(explorer):]
             try:
-                return replay(merged)
+                return replay(merged, frame_fn, white, prev)
             except ValueError:
                 pass
-        return replay(listed)
+        return replay(listed, frame_fn, white, prev)
     if explorer is not None:
-        return replay(explorer)
+        return replay(explorer, frame_fn, white, prev)
     if kind!="bot" or "undo" not in visible or "show hint" not in visible or any(
             re.search(r"\d+\.|[a-h][1-8]",t) for t in texts):
         raise ValueError("Waiting for a complete standard move list.")
     return replay([])
 
 
-def snapshot(hwnd,kind):
+def _grab_board(rect):
+    if not rect:
+        return None
+    l, t, r, b = rect
+    if r - l < 240 or b - t < 240:
+        return None
+    with mss.mss() as sct:
+        shot = sct.grab({"left": l, "top": t, "width": r - l, "height": b - t})
+        return np.asarray(shot)[:, :, :3]
+
+
+def snapshot(hwnd,kind,white=True,prev=None):
     from core.access import browser_document, read_nodes
     client,doc,exe,url,title = browser_document(hwnd)
     if doc.CurrentIsOffscreen:
         raise ValueError("Restore the Chess.com window.")
-    rows = list(read_nodes(client,doc))
+    rows, board_rect = read_nodes(client,doc)
     if (doc.CurrentIsOffscreen or win32gui.GetWindowText(hwnd)!=title or
             (doc.GetCurrentPropertyValue(30045) or doc.GetCurrentPropertyValue(30093))!=url):
         raise ValueError("Practice page changed.")
-    return position(exe,url,title,rows,kind)
+    cached_frame = []
+    def frame_fn():
+        if not cached_frame:
+            cached_frame.append(_grab_board(board_rect))
+        return cached_frame[0]
+    return position(exe,url,title,rows,kind,frame_fn,white,prev)
 
 
 class Monitor(QObject):
@@ -201,15 +272,15 @@ class Monitor(QObject):
         self.version += 1
         self.stop_event.set()
 
-    def start(self, kind):
+    def start(self, kind, white=True):
         self.stop()
         self.stop_event = threading.Event()
-        threading.Thread(target=self.run,args=(self.version,self.stop_event,kind),daemon=True).start()
+        threading.Thread(target=self.run,args=(self.version,self.stop_event,kind,white),daemon=True).start()
 
-    def run(self, version, stop, kind):
+    def run(self, version, stop, kind, white):
         import uiautomation as auto
         with auto.UIAutomationInitializerInThread():
-            stable = previous = message = last_hwnd = None
+            stable = message = last_hwnd = prev_board = None
             while not stop.is_set():
                 fg = win32gui.GetForegroundWindow()
                 title = win32gui.GetWindowText(fg) if fg else ""
@@ -220,25 +291,24 @@ class Monitor(QObject):
                 else:
                     hwnd = fg
                 try:
-                    board = snapshot(hwnd,kind)
+                    board = snapshot(hwnd,kind,white,prev_board if hwnd == last_hwnd else None)
                     if stop.is_set():
                         return
                     last_hwnd = hwnd
+                    prev_board = board
                     key = hwnd,tuple(board.move_stack)
-                    if key!=previous:
-                        self.update.emit(version,"changing",None)
-                        previous,stable,message = key,None,None
-                    elif stable!=key:
+                    if stable != key:
                         stable = key
+                        message = None
                         self.update.emit(version,"stable",(board,hwnd,time.monotonic()))
                     else:
                         self.update.emit(version,"heartbeat",time.monotonic())
-                    delay = .095
+                    delay = .045
                 except Exception as exc:
-                    previous = stable = None
+                    stable = None
                     note = str(exc) if isinstance(exc,ValueError) else "Waiting for the Chess.com window to finish loading."
                     if note!=message:
                         message = note
                         self.update.emit(version,"error",note)
-                    delay = .45
+                    delay = .35
                 stop.wait(delay)

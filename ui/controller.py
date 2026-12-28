@@ -267,7 +267,7 @@ class Controller(QObject):
             return
         if self.game.mode == BOT:
             self.watching = True
-            self.monitor.start(self.source)
+            self.monitor.start(self.source, self.white)
             self.panel.pause.setText("Pause")
             self.panel.state("Checking Chess.com…","yellow")
             self.panel.instruction.setText("Focus the game window. Moves sync automatically.")

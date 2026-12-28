@@ -30,6 +30,18 @@ def test_supported_metadata():
     assert notation(["1.","e4","b6","2.","♘c3","♗","b7","3.","\ue001Nf3","e6","Share"])==["e4","b6","Nc3","Bb7","Nf3","e6"]
     assert replay(["d4","Nf6","Nf3","d5"]).fullmove_number==3
     assert replay(["e4","d5","exd5","xd5"]).peek().uci()=="d8d5"
+
+
+def test_replay_disambiguates_figurines_with_board_frame(qt):
+    board = chess.Board()
+    for san in ["e4","d5","exd5","Qxd5","Nf3","e5","h3","Bc5","Nc3","Qe6","Bb5+"]:
+        board.push_san(san)
+    prev = board.copy()
+    board.push_san("Bd7")
+    shot = render(Board(mini=True), board, True, 480)
+    rebuilt = replay(["e4","d5","exd5","xd5","f3","e5","h3","c5","c3","e6","b5+","d7"],
+                     frame_fn=lambda: shot, white=True, prev=prev)
+    assert rebuilt.fen() == board.fen()
     assert explorer_moves("https://www.chess.com/analysis/explorer?moveList=d4+Nf6&ply=2")==["d4","Nf6"]
     bot_rows = [
         ("Play Bots","","",50020,False,""),
