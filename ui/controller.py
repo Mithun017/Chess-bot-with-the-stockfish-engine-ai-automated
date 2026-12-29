@@ -1,4 +1,8 @@
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 import chess
 import win32gui
 from PyQt6.QtCore import Qt, QTimer, QObject
@@ -27,11 +31,13 @@ class Controller(QObject):
         self.alerts = Alerts()
         self.monitor = Monitor()
         self.monitor.update.connect(self.external)
-        self.watch = QTimer(self)
-        self.watch.timeout.connect(self.check_focus)
-        self.watch.start(120)
         self.last_frame = 0
         self.watching = False
+        self.verified = False
+        self.hwnd = None
+        self.paused = False
+        self.pending = self.cached = None
+        self.current = []
         self.source = "bot"
         self.panel, self.practice = Panel(self), Practice(self)
         self.engine = Engine(cfg)
@@ -48,12 +54,13 @@ class Controller(QObject):
         self.qt.aboutToQuit.connect(self.shutdown)
         self.style()
         area = self.qt.primaryScreen().availableGeometry()
-        h = min(860,area.height()-58)
-        w = min(h-111,area.width()-425)
-        self.panel.resize(376,min(560,h))
-        self.panel.move(area.right()-399,area.y()+10)
-        self.practice.resize(w,h)
-        self.practice.move(max(area.x(),area.right()-w-427),area.y()+10)
+        panel_w = min(410, max(365, area.width() // 4))
+        self.panel.resize(panel_w, area.height())
+        self.panel.move(area.x(), area.y())
+        h = min(860, area.height() - 58)
+        w = min(h - 111, area.width() - panel_w - 40)
+        self.practice.resize(w, h)
+        self.practice.move(area.x() + panel_w + 16, area.y() + 10)
         if launch=="local":
             self.start(Game())
         else:
@@ -62,13 +69,51 @@ class Controller(QObject):
                 self.open_chess(launch)
             elif shortcuts:
                 self.resume()
+        self.watch = QTimer(self)
+        self.watch.timeout.connect(self.check_focus)
+        self.watch.start(120)
+        if shortcuts and not getattr(sys, "frozen", False):
+            self._watch_files = self._scan_files()
+            self.reloader = QTimer(self)
+            self.reloader.timeout.connect(self._check_reload)
+            self.reloader.start(1500)
+        else:
+            self.reloader = None
+
+    @staticmethod
+    def _scan_files():
+        root = Path(__file__).resolve().parents[1]
+        paths = [root / "main.py", root / "config.json"]
+        for folder in ("core", "services", "ui"):
+            paths.extend((root / folder).glob("*.py"))
+        return {p: p.stat().st_mtime_ns for p in paths if p.exists()}
+
+    def _check_reload(self):
+        if self.closed:
+            return
+        current = self._scan_files()
+        if current == self._watch_files:
+            return
+        for path in current:
+            if path.suffix == ".py":
+                try:
+                    compile(path.read_text(encoding="utf-8"), str(path), "exec")
+                except SyntaxError:
+                    return
+        self._watch_files = current
+        self.shutdown()
+        root = Path(__file__).resolve().parents[1]
+        args = [sys.executable, str(root / "main.py"), "--attach"]
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(args, cwd=str(root), creationflags=flags)
+        self.qt.quit()
 
     def open_chess(self, mode):
         self.source = mode if mode in ("classroom","online") else "bot"
         self.start(Game(BOT,self.white))
         try:
             screen = self.panel.screen().availableGeometry()
-            open_practice(mode,screen,self.panel.frameGeometry().left())
+            open_practice(mode,screen,self.panel.frameGeometry().right() + 8)
             self.resume()
         except OSError as exc:
             self.panel.instruction.setText(str(exc))
@@ -85,9 +130,7 @@ class Controller(QObject):
         self.panel.setWindowOpacity(self.cfg["opacity"]/100)
         self.panel.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint,self.cfg["top"])
         if self.shortcuts:
-            failed = self.hotkeys.register(self.cfg["keys"])
-            if failed:
-                QMessageBox.warning(self.panel,"Shortcut unavailable","Already reserved by Windows or another app. Choose different keys in Settings.\n" + ", ".join(failed))
+            self.hotkeys.register(self.cfg["keys"])
 
     def start(self, game):
         self.monitor.stop()
@@ -143,6 +186,8 @@ class Controller(QObject):
             p.state(title,"blue")
             if g.mode == VERSUS or self.pending:
                 self.engine.submit(b,self.cfg["mode"],compare=False)
+            elif g.mode == BOT:
+                self.engine.submit(b,"Fast",compare=False)
         else:
             title = side(b.turn)+" to move"
             p.state("King in check  ·  Analyzing…" if b.is_check() else "Analyzing position…","red" if b.is_check() else "yellow")
@@ -159,6 +204,11 @@ class Controller(QObject):
             return
         self.assess(-lines[0].cp)
         if g.opponent:
+            sign = 1 if g.pov == g.board.turn else -1
+            b0 = lines[0]
+            self.panel.update_outlook(g.board, g.pov, b0.cp * sign,
+                                      b0.mate * sign if b0.mate is not None else None,
+                                      b0.wdl, g.pov == g.board.turn)
             if g.mode == VERSUS:
                 g.board.push(lines[0].pv[0])
                 self.refresh()
@@ -299,13 +349,27 @@ class Controller(QObject):
         self.pause()
         self.resume()
 
+    def force_refresh(self):
+        from core.access import clear_board_cache
+        clear_board_cache()
+        self.engine.cancel()
+        self.advisor.cancel()
+        self.hwnd = None
+        self.last_frame = 0
+        if self.game.mode == BOT:
+            self.verified = False
+            self.paused = True
+            self.resume()
+        else:
+            self.reanalyze()
+
     def fresh(self):
         return (self.verified and self.hwnd and win32gui.IsWindow(self.hwnd)
                 and not win32gui.IsIconic(self.hwnd)
                 and time.monotonic()-self.last_frame<8.0)
 
     def check_focus(self):
-        if self.verified and not self.fresh():
+        if not self.closed and getattr(self, "verified", False) and not self.fresh():
             self.calibrate()
 
     def external(self,version,event,data):
@@ -347,7 +411,9 @@ class Controller(QObject):
             self.last_frame = stamp
             old = self.game.board.move_stack
             moves = board.move_stack
-            same = self.hwnd==hwnd and moves[:len(old)]==old
+            same = self.hwnd==hwnd and moves[:len(old)]==old and (
+                len(old) > 0 or len(moves) > 0 or self.game.board.board_fen() == board.board_fen()
+            )
             self.hwnd = hwnd
             if same and len(moves)==len(old)+1:
                 self.advance(moves[-1],self.cached)
@@ -430,6 +496,8 @@ class Controller(QObject):
             return
         self.closed = True
         self.watch.stop()
+        if self.reloader:
+            self.reloader.stop()
         self.monitor.stop()
         self.qt.removeNativeEventFilter(self.hotkeys)
         self.hotkeys.clear()

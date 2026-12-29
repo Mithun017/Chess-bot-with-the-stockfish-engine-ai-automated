@@ -8,3 +8,4 @@ pyinstaller>=6.11
 pytest>=8
 psutil>=6
 uiautomation>=2.0.20
+onnxruntime>=1.18

@@ -18,6 +18,7 @@ class Line:
     cp: int
     mate: int | None
     depth: int
+    wdl: tuple[int, int, int] | None = None
 
 
 def limits(cfg):
@@ -31,7 +32,10 @@ def connect(cfg):
     engine = chess.engine.SimpleEngine.popen_uci(str(binary(cfg)), timeout=15,
                                                 creationflags=subprocess.CREATE_NO_WINDOW)
     try:
-        engine.configure(limits(cfg))
+        cfg_opts = limits(cfg)
+        if "UCI_ShowWDL" in engine.options:
+            cfg_opts["UCI_ShowWDL"] = True
+        engine.configure(cfg_opts)
         engine.ping()
         return engine
     except Exception:
@@ -51,7 +55,12 @@ def analyse(engine, board, seconds, depth, cancelled, count=3, roots=None):
         for row in stream.multipv:
             if row.get('pv') and 'score' in row:
                 score = row['score'].pov(board.turn)
-                lines.append(Line(tuple(row['pv']), score.score(mate_score=100000), score.mate(), row['depth']))
+                wdl_obj = row.get('wdl')
+                wdl = None
+                if wdl_obj is not None:
+                    pw = wdl_obj.pov(board.turn)
+                    wdl = (int(pw.wins), int(pw.draws), int(pw.losses))
+                lines.append(Line(tuple(row['pv']), score.score(mate_score=100000), score.mate(), row['depth'], wdl))
     if not lines:
         raise RuntimeError("No legal engine continuation.")
     return lines, time.monotonic() - start

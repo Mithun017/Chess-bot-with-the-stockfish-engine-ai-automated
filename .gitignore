@@ -8,6 +8,7 @@ dist/
 logs/
 data/
 engines/
+models/
 licenses/
 assets/*.ico
 .env

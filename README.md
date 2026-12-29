@@ -53,9 +53,9 @@ Double-click **`run_project.bat`** or run it from PowerShell / Command Prompt. O
 
 | Command | Behavior |
 | --- | --- |
-| `run_project.bat` | Launches the compact **Stockfish bridge** panel in `attach` mode and auto-connects to an open Chrome/Edge Chess.com game |
-| `run_project.bat attach` | Explicit `attach` mode (panel only, auto-syncs to open Chess.com window) |
-| `run_project.bat online` | Opens `https://www.chess.com/play/online` in Chrome/Edge alongside the panel |
+| `run_project.bat` | Opens `https://www.chess.com/play/online` as a standalone app window alongside the **Stockfish bridge** panel |
+| `run_project.bat attach` | Panel only—auto-syncs to an already-open Chrome/Edge Chess.com window |
+| `run_project.bat online` | Opens `https://www.chess.com/play/online` as a standalone app window alongside the panel |
 | `run_project.bat desktop` | Opens `https://www.chess.com/play/computer` in a `--app` window alongside the panel |
 | `run_project.bat web` | Opens `https://www.chess.com/play/computer` in a regular browser window alongside the panel |
 | `run_project.bat classroom` | Opens `https://www.chess.com/classroom` alongside the panel |

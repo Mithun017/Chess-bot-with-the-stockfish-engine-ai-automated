@@ -36,35 +36,41 @@ def _eval_text(cp, mate):
     return f"{cp / 100:+.2f}"
 
 
-def request_advice(board, best_line, cfg, timeout=8.0):
+def request_advice(board, best_line, cfg, timeout=4.5):
     api_key = cfg.get("nvidia_api_key") or os.getenv("NVIDIA_API_KEY") or DEFAULT_KEY
     model = cfg.get("nvidia_model") or DEFAULT_MODEL
     if not api_key:
         return ""
+    from core.coach import win_probs, material_summary, game_phase, king_status
     move = best_line.pv[0]
     san = board.san(move)
     pv_san = board.variation_san(best_line.pv[:5])
     side_name = "White" if board.turn == chess.WHITE else "Black"
     score = _eval_text(best_line.cp, best_line.mate)
+    wp, dp, lp = win_probs(best_line.cp, best_line.mate, best_line.wdl, True)
+    mat = material_summary(board, board.turn)
+    phase = game_phase(board)
+    ks = king_status(board, board.turn)
     prompt = (
-        f"Side to move: {side_name}\n"
+        f"Side to move: {side_name} ({phase})\n"
+        f"Win/Draw/Loss: {wp}% / {dp}% / {lp}% | {mat} | {ks}\n"
         f"Recent moves: {_recent_pgn(board)}\n"
         f"FEN: {board.fen()}\n"
         f"Stockfish best move: {san} ({chess.square_name(move.from_square)} to {chess.square_name(move.to_square)})\n"
         f"Eval: {score} (depth {best_line.depth})\n"
         f"Top line: {pv_san}\n"
-        "Explain in 1-2 short plain sentences (max 30 words, no markdown) why this move is best and the main idea."
+        "In 2 short plain-English sentences (max 38 words, no markdown), explain why this move is strong and give one clear piece/threat tip for the player."
     )
     payload = {
         "model": model,
         "messages": [
             {
                 "role": "system",
-                "content": "You are a concise real-time chess coach. Give clear, practical move advice in plain text with no markdown or bullets.",
+                "content": "You are a friendly, expert chess coach. Give clear, simple English move and piece advice in plain text with no markdown or bullet symbols.",
             },
             {"role": "user", "content": prompt},
         ],
-        "max_tokens": 90,
+        "max_tokens": 110,
         "temperature": 0.2,
         "chat_template_kwargs": {"enable_thinking": False},
     }

@@ -1,4 +1,5 @@
 """Legal move descriptions and conservative, position-derived observations."""
+import math
 import chess
 
 name = chess.square_name
@@ -91,6 +92,106 @@ def position(cp):
     if abs(cp) < 30:
         return "Even position"
     return ("Slight " if abs(cp) < 90 else "Clear " if abs(cp) < 250 else "Decisive ") + ("advantage" if cp > 0 else "disadvantage")
+
+
+def win_probs(cp, mate=None, wdl=None, same_pov=True):
+    """Return (win_pct, draw_pct, loss_pct) integers summing to 100 from the player's POV."""
+    if mate is not None:
+        return (100, 0, 0) if mate > 0 else (0, 0, 100)
+    if wdl is not None:
+        w, d, l = wdl if same_pov else (wdl[2], wdl[1], wdl[0])
+        total = max(1, w + d + l)
+        wp = round(100 * w / total)
+        dp = round(100 * d / total)
+        lp = max(0, 100 - wp - dp)
+        if wp + dp + lp != 100:
+            wp = max(0, 100 - dp - lp)
+        return wp, dp, lp
+    win_f = 1.0 / (1.0 + math.exp(-0.00368208 * max(-4000, min(4000, cp))))
+    draw_f = 0.30 * math.exp(-(cp / 250.0) ** 2)
+    wp = round(max(0.0, min(100.0, win_f * (1.0 - draw_f) * 100)))
+    dp = round(max(0.0, min(100.0 - wp, draw_f * 100)))
+    lp = max(0, 100 - wp - dp)
+    return wp, dp, lp
+
+
+def outlook_label(win_pct, loss_pct):
+    if win_pct >= 75:
+        return "Winning position"
+    if win_pct >= 60:
+        return "Clear advantage"
+    if win_pct >= 53:
+        return "Slight edge"
+    if win_pct <= 25 or loss_pct >= 75:
+        return "Critical — defend carefully"
+    if win_pct <= 40 or loss_pct >= 60:
+        return "Behind — look for counterplay"
+    return "Balanced game"
+
+
+def win_score(wp, dp):
+    """Human-friendly win odds (0-100%) blending Stockfish win + half draw probability."""
+    return min(100, max(0, round(wp + 0.5 * dp)))
+
+
+def position_tip(board, pov, cp, mate=None):
+    """Return concise plain-English overall guidance distinct from move-level tactics."""
+    if mate is not None:
+        return ("Finish the checkmate cleanly — double-check opponent replies."
+                if mate > 0 else "Stay alert for checks or perpetual draw traps to survive.")
+    if board.is_check() and board.turn == pov:
+        return "Deal with the check first by blocking, capturing, or moving your king."
+    phase = game_phase(board)
+    if cp >= 250:
+        return "You have a big edge — trade down safely and watch for opponent tricks."
+    if cp <= -250:
+        return "You are under pressure — keep pieces active and avoid rushing trades."
+    if phase == "Opening":
+        return "Develop knights and bishops toward the center and protect your king early."
+    if phase == "Endgame":
+        return "Activate your king toward the center and push passed pawns carefully."
+    return "Keep your pieces coordinated and check opponent captures before moving."
+
+
+_PIECE_VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
+
+
+def material_summary(board, pov):
+    mine = sum(len(board.pieces(pt, pov)) * val for pt, val in _PIECE_VALUES.items())
+    theirs = sum(len(board.pieces(pt, not pov)) * val for pt, val in _PIECE_VALUES.items())
+    diff = mine - theirs
+    if diff == 0:
+        return "Material is equal"
+    if diff > 0:
+        return f"Material: You are up +{diff} points"
+    return f"Material: Down {diff} points"
+
+
+def game_phase(board):
+    non_king = sum(
+        len(board.pieces(pt, color)) * val
+        for color in (chess.WHITE, chess.BLACK)
+        for pt, val in _PIECE_VALUES.items()
+        if pt != chess.PAWN
+    )
+    if len(board.move_stack) <= 12 and non_king >= 52:
+        return "Opening"
+    if non_king <= 24:
+        return "Endgame"
+    return "Middlegame"
+
+
+def king_status(board, pov):
+    if board.is_check():
+        if board.turn == pov:
+            return "Alert: Your king is in check!"
+        return "Opponent's king is in check"
+    ksq = board.king(pov)
+    if ksq is None:
+        return "King status unknown"
+    if board.is_attacked_by(not pov, ksq):
+        return "Watch your king safety"
+    return "Your king is safe"
 
 
 def grade(board, move, line, after):

@@ -3,7 +3,9 @@ from PyQt6.QtCore import Qt, QPropertyAnimation
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QProgressBar,
                               QGraphicsOpacityEffect, QApplication)
 
-from core.coach import describe, evaluation, side, insight, position
+from core.coach import (describe, evaluation, side, insight, position,
+                        win_probs, win_score, outlook_label, material_summary,
+                        game_phase, king_status, position_tip)
 from core.game import MODES, REVIEW, BOT, VERSUS, SELF
 from ui.board import Board, icon
 from ui.widgets import label, button, row, card, scroll
@@ -74,6 +76,7 @@ class Practice(Window):
 class Panel(Window):
     def __init__(self, app):
         super().__init__()
+        self.setObjectName("BridgePanel")
         self.setWindowTitle("ChessMind AI")
         self.setMinimumSize(355,400)
         v = QVBoxLayout(self)
@@ -82,7 +85,9 @@ class Panel(Window):
         mark = label()
         mark.setPixmap(icon('n',True).pixmap(34,34))
         self.brand = label("ChessMind AI","brand")
-        row(v, mark, self.brand, None)
+        self.refresh_btn = button("Refresh", app.force_refresh)
+        self.refresh_btn.setFixedHeight(28)
+        row(v, mark, self.brand, None, self.refresh_btn)
         self.engine = label("Starting Stockfish…","green")
         v.addWidget(self.engine)
         self.status = label("","title",True)
@@ -120,6 +125,18 @@ class Panel(Window):
         last.addWidget(self.last)
         self.grade = label("","quiet",True)
         last.addWidget(self.grade)
+        outlook = card(area)
+        outlook.addWidget(label("GAME OUTLOOK","kicker"))
+        self.win_pct = label("","score",True)
+        outlook.addWidget(self.win_pct)
+        self.win_split = label("","quiet",True)
+        outlook.addWidget(self.win_split)
+        self.outlook_material = label("","",True)
+        outlook.addWidget(self.outlook_material)
+        self.outlook_safety = label("","quiet",True)
+        outlook.addWidget(self.outlook_safety)
+        self.outlook_tip = label("","quiet",True)
+        outlook.addWidget(self.outlook_tip)
         area.addStretch()
         self.info = label("","quiet",True)
         v.addWidget(self.info)
@@ -163,8 +180,27 @@ class Panel(Window):
                 self.last_title.setText("OPPONENT’S LAST MOVE")
         else:
             self.last.setText("No moves yet.")
+        self.outlook_material.setText(material_summary(b, game.pov))
+        self.outlook_safety.setText(f"{game_phase(b)}   ·   {king_status(b, game.pov)}")
+        if paused:
+            self.win_pct.setText("Win odds: —")
+            self.win_split.setText("Waiting for live board")
+            self.outlook_tip.setText("Keep Chess.com visible to see live win odds and simple tips.")
+        else:
+            self.win_pct.setText("Win odds: Calculating…")
+            self.win_split.setText("Checking Stockfish odds…")
+            self.outlook_tip.setText("Reading board position and king safety…")
         if game.grades:
             self.show_grade(game.grades[-1])
+
+    def update_outlook(self, board, pov, cp, mate=None, wdl=None, same_pov=True, tip=""):
+        wp, dp, lp = win_probs(cp, mate, wdl, same_pov)
+        odds = win_score(wp, dp)
+        self.win_pct.setText(f"Win odds: {odds}%   ·   {outlook_label(odds, lp)}")
+        self.win_split.setText(f"Exact: Win {wp}%   ·   Draw {dp}%   ·   Loss {lp}%")
+        self.outlook_material.setText(material_summary(board, pov))
+        self.outlook_safety.setText(f"{game_phase(board)}   ·   {king_status(board, pov)}")
+        self.outlook_tip.setText(tip or position_tip(board, pov, cp, mate))
 
     def show_grade(self, g):
         self.grade.show()
@@ -189,6 +225,7 @@ class Panel(Window):
         self.instruction.setText(sentence)
         tag,why = insight(b,best.pv)
         self.why.setText(why)
+        self.update_outlook(b, game.pov, cp, mate, best.wdl, game.pov == b.turn)
         self.info.setText(f"Depth {best.depth}   ·   {duration:.2f} s   ·   {position(cp)}")
         if mate:
             self.state(evaluation(cp,mate) + ("  ·  In check" if b.is_check() else ""), "purple")

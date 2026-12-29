@@ -120,31 +120,34 @@ def transition_any(board, observed):
 
 def _orientation_by_luminance(frame, board=None):
     start = board if board is not None else chess.Board()
-    scores = {}
+    scores, mismatches = {}, {}
     for white in (True, False):
         try:
             tiles = grid(frame, white)
         except Uncertain:
             return None
         white_lum, black_lum = [], []
+        miss = 0
         for sq, tile in tiles.items():
             piece = start.piece_at(sq)
-            if piece is None:
-                continue
             area_px = float(tile[:, :, 0].sum())
+            if piece is None:
+                if area_px >= 180:
+                    miss += 1
+                continue
             if area_px < 30:
+                miss += 1
                 continue
             lum = float(tile[:, :, 1].sum() / area_px)
             if piece.color == chess.WHITE:
                 white_lum.append(lum)
             else:
                 black_lum.append(lum)
-        if not white_lum or not black_lum:
-            return None
-        scores[white] = float(np.mean(white_lum) - np.mean(black_lum))
-    if scores[True] > 0.08 and scores[False] < -0.08:
+        mismatches[white] = miss
+        scores[white] = float(np.mean(white_lum) - np.mean(black_lum)) if (white_lum and black_lum) else -1.0
+    if scores[True] > 0.08 and (scores[False] < -0.08 or mismatches[True] + 2 <= mismatches[False] or scores[True] > scores[False] + 0.18):
         return True
-    if scores[False] > 0.08 and scores[True] < -0.08:
+    if scores[False] > 0.08 and (scores[True] < -0.08 or mismatches[False] + 2 <= mismatches[True] or scores[False] > scores[True] + 0.18):
         return False
     return None
 
@@ -176,7 +179,8 @@ def _square_patches(frame, white):
         for c in range(8):
             sq = chess.square(c, 7 - r) if white else chess.square(7 - c, r)
             patch = gray[48 * r + 7:48 * r + 41, 48 * c + 7:48 * c + 41]
-            norms[sq] = patch - patch.mean()
+            std = max(float(patch.std()), 22.0)
+            norms[sq] = (patch - patch.mean()) / std
             energies[sq] = float(cv2.Laplacian(patch, cv2.CV_32F).var())
     return norms, energies
 
@@ -221,9 +225,11 @@ class FrameTracker:
             return None
 
         def valid_move_pair(board, move):
-            if curr_energy[move.from_square] >= self._energy[move.from_square] * 0.82:
+            if self._energy[move.from_square] < 60.0:
                 return False
-            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= self._energy[move.to_square] * 1.15:
+            if curr_energy[move.from_square] >= self._energy[move.from_square] * 0.65:
+                return False
+            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= max(60.0, self._energy[move.to_square] * 1.25):
                 return False
             return True
 
@@ -234,7 +240,7 @@ class FrameTracker:
                 continue
             max_un = max((diffs[sq] for sq in chess.SQUARES if sq not in touched), default=0.0)
             min_t = min(diffs[sq] for sq in touched)
-            if min_t > max(thresh, max_un * 1.25 + 2.0) and valid_move_pair(self.board, move):
+            if min_t > max(thresh, max_un * 1.25 + 0.08) and valid_move_pair(self.board, move):
                 candidates.append((min_t - max_un, [move]))
         if len(candidates) == 1:
             return candidates[0][1]
@@ -255,7 +261,7 @@ class FrameTracker:
                         continue
                     max_un = max((diffs[sq] for sq in chess.SQUARES if sq not in touched), default=0.0)
                     min_t = min(diffs[sq] for sq in touched)
-                    if min_t > max(thresh, max_un * 1.25 + 2.0):
+                    if min_t > max(thresh, max_un * 1.25 + 0.08):
                         temp.push(m2)
                         key = temp.board_fen()
                         if key not in two_ply:
@@ -272,7 +278,7 @@ class FrameTracker:
         curr_norms, curr_energy = _square_patches(frame, self.white)
         diffs = {sq: float(np.mean(np.abs(curr_norms[sq] - self._norms[sq]))) for sq in chess.SQUARES}
         sorted_diffs = sorted(diffs.values())
-        if sorted_diffs[32] > 10.0:
+        if sorted_diffs[32] > 0.40:
             self._pending = None
             self._dirty += 1
             if self._dirty >= 3:
@@ -280,11 +286,11 @@ class FrameTracker:
             return None
         self._dirty = 0
         bg_noise = float(np.percentile(sorted_diffs[:56], 80))
-        thresh = max(8.5, bg_noise * 3.0 + 4.0)
+        thresh = max(0.45, bg_noise * 2.5 + 0.18)
         matched = self._match_moves(diffs, curr_energy, thresh)
         if matched == []:
             self._pending = None
-            if sorted_diffs[-1] < 4.5:
+            if sorted_diffs[-1] < 0.18:
                 self._norms, self._energy = curr_norms, curr_energy
             return []
         if not matched:

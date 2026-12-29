@@ -2,7 +2,9 @@ import threading
 import chess
 import pytest
 
-from core.coach import describe, insight, grade, evaluation
+from core.coach import (describe, insight, grade, evaluation,
+                        win_probs, win_score, outlook_label, material_summary,
+                        game_phase, king_status, position_tip)
 from core.config import settings
 from core.game import parse_fen, Game, read_pgn, REVIEW
 from core.engine import connect, search, comparison
@@ -83,6 +85,17 @@ def test_real_engine_and_history(tmp_path):
         for line in lines:
             board.variation_san(line.pv)
             assert line.depth>0
+            assert line.wdl is None or len(line.wdl) == 3
+        wp, dp, lp = win_probs(lines[0].cp, lines[0].mate, lines[0].wdl, True)
+        assert wp + dp + lp == 100
+        assert 45 <= win_score(wp, dp) <= 65
+        assert win_probs(0, 2) == (100, 0, 0)
+        assert win_probs(0, -1) == (0, 0, 100)
+        assert outlook_label(85, 5) == "Winning position"
+        assert "equal" in material_summary(board, True).lower()
+        assert game_phase(board) == "Opening"
+        assert "safe" in king_status(board, True).lower()
+        assert len(position_tip(board, True, 30)) > 10
         mate = chess.Board("7k/8/5KQ1/8/8/8/8/8 w - - 0 1")
         forced,_ = search(engine,mate,"Fast",18,threading.Event())
         assert forced[0].mate==1

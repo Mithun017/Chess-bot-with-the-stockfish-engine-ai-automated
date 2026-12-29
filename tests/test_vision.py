@@ -25,6 +25,8 @@ def test_unsupported(exe,url,title,labels):
 
 def test_supported_metadata():
     assert verified("chrome.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",["Resign","bot"])
+    assert verified("msedge.exe","https://www.chess.com/play/computer/Komodo25","Play Chess Online Against the Computer - Chess.com",["Resign","Play Bots"])
+    assert page_type("msedge.exe","https://www.chess.com/play/computer/Komodo25","Play Chess Online Against the Computer - Chess.com")=="bot"
     assert page_type("chrome.exe","https://www.chess.com/classroom/room1","Classroom - Chess.com")=="classroom"
     assert page_type("chrome.exe","https://www.chess.com/play/online","Play Chess - Chess.com")=="online"
     assert page_type("msedge.exe","https://www.chess.com/play","Play Chess Online for FREE - 2 Player Chess - Chess.com")=="online"
@@ -35,6 +37,10 @@ def test_supported_metadata():
     assert notation(["1.","e4","e5","0.4s","2.","\ue002f3","0.2s","\ue002c6","0.8s","3.","\ue003c4","Richieclimber (614) vs. mmn017 (610)"])==["e4","e5","f3","c6","c4"]
     assert notation(["1.","e4","e5","2. ♘f3","Knight","c6","3.","♗ c4"])==["e4","e5","Nf3","Nc6","Bc4"]
     assert notation(["1.","c4","e5","2.","White Knight c3","Knight f6"])==["c4","e5","Nc3","Nf6"]
+    # Exact Chess.com UIA pattern from live logs: lowercase white figurines, uppercase black figurines, timestamps.
+    assert notation(["1.","e4","c5","2.8s","4.1s","2.","n","c3","2.8s","N","c6","3.","b","c4"])==["e4","c5","Nc3","Nc6","Bc4"]
+    assert notation(["1.","e4","e5","2.","nc3","nf6","3.","bc4","bc5","4.","o-o","o-o"])==["e4","e5","Nc3","Nf6","Bc4","Bc5","O-O","O-O"]
+    assert notation(["1.","a4","b5","2.","axb5","a6","3.","bxa6","Bb7","4.","a7","Qc8","5.","axb8=","q","+"])==["a4","b5","axb5","a6","bxa6","Bb7","a7","Qc8","axb8=Q+"]
     assert replay(["d4","Nf6","Nf3","d5"]).fullmove_number==3
     assert replay(["e4","d5","exd5","xd5"]).peek().uci()=="d8d5"
 
@@ -71,6 +77,29 @@ def test_replay_disambiguates_figurines_with_board_frame(qt):
         ("Resign","","",50000,False,""),
     ]
     assert len(position("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",stale_explorer_rows,"bot").move_stack)==4
+    # Out-of-book Explorer link with mismatched ply must not block parsing the live move list.
+    bad_ply_explorer_rows = [
+        ("Play Bots","","",50020,False,""),
+        ("Explorer","","",50005,False,"https://www.chess.com/analysis/explorer?moveList=e4+d5&ply=99"),
+        ("1.","","",50020,False,""),("e4","","",50020,False,""),("d5","","",50020,False,""),
+        ("2.","","",50020,False,""),("exd5","","",50020,False,""),("Q","","",50020,False,""),("xd5","","",50020,False,""),
+        ("3.","","",50020,False,""),("n","","",50020,False,""),("f3","","",50020,False,""),("e5","","",50020,False,""),
+        ("Resign","","",50000,False,""),
+    ]
+    assert len(position("msedge.exe","https://www.chess.com/play/computer","Play Computer - Chess.com",bad_ply_explorer_rows,"bot").move_stack)==6
+    # Stripped-figurine backtracking across 13-move Play Bots game (6... Bd7 vs Qd7/Nd7) even without frame.
+    stripped_13 = [
+        "e4","d5","exd5","xd5","f3","e5","h3","c5","c3","e6","b5+","d7",
+        "O-O","xb5","xb5","a6","d4","c6","g5","e7","dxc5","cxb5","b4","d8","g4","xd1",
+    ]
+    solved_13 = replay(stripped_13)
+    assert len(solved_13.move_stack) == 26 and solved_13.peek().uci() == "d8d1"
+    # Combined lowercase Bishop check 'bb5+' normalizes cleanly to 'Bb5+'.
+    assert notation(["1.","e4","d5","2.","exd5","xd5","3.","nf3","e5","4.","h3","bc5","5.","nc3","qe6","6.","bb5+","bd7"])[-2:] == ["Bb5+","Bd7"]
+    # Annotation badge like '(i)' or 'En passant' between White and Black moves must not stop notation.
+    assert notation(["1.","a4","b5","2.","axb5","c5","3.","bxc6","(i)","Q","xc6"]) == ["a4","b5","axb5","c5","bxc6","Qxc6"]
+    assert notation(["1.","a4","b5","2.","axb5","c5","3.","bxc6","En passant","Q","xc6"]) == ["a4","b5","axb5","c5","bxc6","Qxc6"]
+    assert notation(["1.","e4","d5","2.","cxb6","Special note badge","Q","xd6"]) == ["e4","d5","cxb6","Qxd6"]
     cls_rows = [
         ("Analysis","","",50000,False,""),("Participants","","",50000,False,""),
         ("1.","","",50020,False,""),("e4","","",50020,False,""),("e5","","",50020,False,""),
@@ -133,20 +162,87 @@ def test_controlled_capture(qt,white):
     two_ply.push_uci("b8c6")
     two_frame = render(widget, two_ply, white, 640)
     assert [m.uci() for m in transition_any(b, rec.read(two_frame))] == ["b1c3", "b8c6"]
-    # FrameTracker tracks moves (including knight jumps) even on noisy/textured boards.
-    def add_noise(img):
+    # Highlight-invariant FrameTracker across 6 consecutive moves on a noisy/highlighted board.
+    def add_noise_and_highlight(img, move=None):
         out = img.copy()
         out[::4, ::4] = 220
+        if move is not None:
+            h, w = out.shape[:2]
+            tw, th = w / 8.0, h / 8.0
+            for sq in (move.from_square, move.to_square):
+                file, rank = chess.square_file(sq), chess.square_rank(sq)
+                c = file if white else 7 - file
+                r = 7 - rank if white else rank
+                x1, x2 = int(c * tw), int((c + 1) * tw)
+                y1, y2 = int(r * th), int((r + 1) * th)
+                overlay = out[y1:y2, x1:x2].astype(np.float32)
+                out[y1:y2, x1:x2] = np.clip(overlay * 0.65 + np.array([40, 210, 220], dtype=np.float32) * 0.35, 0, 255).astype(np.uint8)
         return out
     tb = chess.Board()
-    for san in ["e4", "c5"]:
-        tb.push_san(san)
-    tracker = FrameTracker(add_noise(render(widget, tb, white, 640)), white, tb)
-    tb.push_san("Nf3")
-    f_nf3 = add_noise(render(widget, tb, white, 640))
-    assert tracker.step(f_nf3) is None  # first frame stages candidate
-    assert [m.uci() for m in tracker.step(f_nf3)] == ["g1f3"]  # second frame confirms
+    tracker = FrameTracker(add_noise_and_highlight(render(widget, tb, white, 640)), white, tb)
+    for san in ["e4", "c5", "Nc3", "Nc6", "Bc4", "e6"]:
+        mv = tb.parse_san(san)
+        tb.push(mv)
+        f_move = add_noise_and_highlight(render(widget, tb, white, 640), mv)
+        assert tracker.step(f_move) is None
+        confirmed = tracker.step(f_move)
+        assert [m.uci() for m in confirmed] == [mv.uci()]
+    # Mid-game 24-move PGN via Chess.com UIA rows + mid-game orientation detection.
+    mid = chess.Board()
+    mid_rows = []
+    sample_sans = [
+        "e4", "e5", "Nf3", "Nc6", "Nc3", "Nf6", "Bb5", "a6", "Ba4", "b5",
+        "Bb3", "Bc5", "O-O", "d6", "d3", "Bg4", "h3", "Bh5", "g4", "Bg6",
+        "Nh4", "Qd7", "Nf5", "Bxf5", "gxf5", "O-O-O", "Qf3", "Nd4", "Qg3", "Nxb3",
+        "axb3", "Nh5", "Qg4", "Nf4", "Bxf4", "exf4", "Qxf4", "g5", "Qg4", "h5",
+        "Qf3", "g4", "hxg4", "hxg4", "Qf4", "Qe7", "Kg2", "Qh4",
+    ]
+    for idx, san in enumerate(sample_sans):
+        if idx % 2 == 0:
+            mid_rows.append((f"{idx // 2 + 1}.", "", "", 50020, idx < 10, ""))
+        if san[0] in "KQRBN":
+            piece_char = san[0].lower() if idx % 2 == 0 else san[0]
+            mid_rows.append((piece_char, "", "", 50020, idx < 10, ""))
+            mid_rows.append((san[1:], "", "", 50020, idx < 10, ""))
+        else:
+            mid_rows.append((san, "", "", 50020, idx < 10, ""))
+        mid_rows.append(("1.4s", "", "", 50020, idx < 10, ""))
+        mid.push_san(san)
+    mid_rows.append(("Resign", "", "", 50000, False, ""))
+    rebuilt_mid = position("msedge.exe", "https://www.chess.com/game/live/999999", "Play Chess Online - Chess.com", mid_rows, "online")
+    assert rebuilt_mid.fen() == mid.fen()
+    mid_shot = add_noise_and_highlight(render(widget, mid, white, 640))
+    det_mid, _ = detect_orientation(mid_shot, mid)
+    assert det_mid is white
+    # Asymmetric endgame (move 29) orientation detection with highlights.
+    for san in ["Rh1", "Qg5", "Qxg5", "Rxh1", "Rxh1", "Rg8", "Rh7", "Kd7", "Rxf7+", "Kc6"]:
+        mid.push_san(san)
+    end_shot = add_noise_and_highlight(render(widget, mid, white, 640), mid.peek())
+    det_end, _ = detect_orientation(end_shot, mid)
+    assert det_end is white
     with pytest.raises(Uncertain):
         Recognizer(np.zeros_like(shot),white)
     with pytest.raises(Uncertain):
         rec.read(shot[:200])
+
+
+def test_ocr_helpers(qt):
+    import cv2, numpy as np
+    from pathlib import Path
+    from core.ocr import OCRResult, board_from_ocr, step_by_ocr, read_board
+    start = chess.Board()
+    ocr = OCRResult(start.board_fen(), False, "w", 0.95, 0.9, (0.0, 0.0, 400.0, 400.0))
+    rebuilt = board_from_ocr(ocr, fallback_white=True)
+    assert rebuilt is not None and rebuilt.board_fen() == start.board_fen()
+    after_e4 = start.copy()
+    after_e4.push_san("e4")
+    stepped = step_by_ocr(start, after_e4.board_fen())
+    assert stepped is not None and [m.uci() for m in stepped] == ["e2e4"]
+    model_file = Path(__file__).resolve().parents[1] / "models" / "yolo26m-finetuned.onnx"
+    if model_file.exists():
+        widget = Board(mini=True)
+        shot = render(widget, after_e4, True, 512)
+        padded = cv2.copyMakeBorder(shot, 64, 64, 64, 64, cv2.BORDER_CONSTANT, value=(24, 32, 40))
+        res = read_board(padded)
+        if res is not None:
+            assert res.board_fen == after_e4.board_fen()

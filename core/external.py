@@ -24,14 +24,15 @@ def page_type(exe, url, title):
     if page.scheme != "https" or page.netloc not in ("www.chess.com", "chess.com"):
         return None
 
-    if page.path in ("/play/computer", "/play/computer/") and re.search(r'\b(computer|bots?)\b', title, re.I):
+    if (re.fullmatch(r"/play/(?:computer|bots)(?:/[A-Za-z0-9_.-]+)*/?", page.path)
+            and re.search(r'\b(computer|bots?|coach)\b', title, re.I)):
         return "bot"
 
     if re.fullmatch(r"/classroom(?:/[A-Za-z0-9_-]+)?/?", page.path) and "classroom" in title.lower():
         return "classroom"
 
-    if (re.fullmatch(r"/play(?:/online(?:/[A-Za-z0-9_-]+)?)?/?", page.path)
-            or re.fullmatch(r"/game(?:/live|/daily)?/[A-Za-z0-9_-]+/?", page.path)):
+    if (re.fullmatch(r"/play(?:/online(?:/[A-Za-z0-9_.-]+)*)?/?", page.path)
+            or re.fullmatch(r"/game(?:/live|/daily)?/[A-Za-z0-9_.-]+/?", page.path)):
         return "online"
 
     return None
@@ -57,14 +58,47 @@ FIGURINES = str.maketrans({
     "\u200b": "", "\u200c": "", "\u200d": "", "\ufeff": "", "\ufe0e": "", "\ufe0f": "", "\xa0": " ",
 })
 PIECE_WORDS = {"king": "K", "queen": "Q", "rook": "R", "bishop": "B", "knight": "N", "pawn": ""}
+PIECE_LETTERS = {"k": "K", "q": "Q", "r": "R", "b": "B", "n": "N"}
 MOVE_RE = re.compile(r"(?:[KQRBN]?[a-h1-8]{0,2}x?[a-h][1-8](?:=?[QRBN])?|[O0]-[O0](?:-[O0])?)[+#]?[!?]*")
-_INTERSTITIAL_RE = re.compile(r"(?:\d+:\d+(?:\.\d+)?|\d+(?:\.\d+)?s|[+-]\d+(?:\.\d+)?|\.\.\.|[!?]+)")
+_INTERSTITIAL_RE = re.compile(r"(?:\d+:\d+(?:\.\d+)?|\d+(?:\.\d+)?s|[+-]\d+(?:\.\d+)?|\.\.\.|[!?]+|\(?i\)?)")
+_ANNOTATION_WORDS = {
+    "i", "info", "en passant", "brilliant", "great", "best", "excellent", "good",
+    "book", "inaccuracy", "mistake", "blunder", "miss", "forced", "interesting", "dubious",
+}
+
+
+def _normalize_move(token):
+    if not token:
+        return ""
+    low = token.lower()
+    if low in PIECE_LETTERS:
+        return PIECE_LETTERS[low]
+    if low == "p":
+        return ""
+    if re.fullmatch(r"[o0]-[o0](?:-[o0])?[+#!?]*", low):
+        return token.upper().replace("0", "O")
+    # Chess.com icon font maps white pieces to lowercase (e.g. 'nc3', 'bc4', 'qh3').
+    if re.fullmatch(r"[kqrn][a-h1-8]{0,2}x?[a-h][1-8](?:=?[qrbnQRBN])?[+#!?]*", token):
+        token = token[0].upper() + token[1:]
+    elif re.fullmatch(r"b(?:[a-h1-8]?x?[a-h][1-8]|[a-h][1-8])(?:=?[qrbnQRBN])?[+#!?]*", token):
+        # 'b4' or 'bxa3'/'bxc4' is a pawn move; 'bc4', 'bb5+', 'b1c3', 'bxf7+' is a Bishop move.
+        if len(token) >= 3:
+            if token[1] in "abcdefhg" and token[1] != "x":
+                token = "B" + token[1:]
+            elif token[1] == "x" and len(token) >= 4 and token[2] not in "ac":
+                token = "B" + token[1:]
+            elif len(token) >= 4 and token[1] in "12345678":
+                token = "B" + token[1:]
+    token = re.sub(r"=([qrbn])", lambda m: "=" + m.group(1).upper(), token)
+    return token
 
 
 def _clean_label(text):
     cleaned = "".join(ch for ch in text.translate(FIGURINES) if ch.isascii()).strip()
     if cleaned.lower() in PIECE_WORDS:
         return PIECE_WORDS[cleaned.lower()]
+    if cleaned.lower() == "p":
+        return ""
     cleaned = re.sub(
         r"\b(?:white|black)\s+(king|queen|rook|bishop|knight|pawn)\b",
         lambda m: PIECE_WORDS[m.group(1).lower()],
@@ -77,9 +111,9 @@ def _clean_label(text):
         cleaned,
         flags=re.I,
     )
-    if re.fullmatch(r"[KQRBN]\s+\S+", cleaned):
+    if re.fullmatch(r"[KQRBNkqrnb]\s+\S+", cleaned):
         cleaned = re.sub(r"\s+", "", cleaned)
-    return cleaned
+    return _normalize_move(cleaned)
 
 
 def _expand_labels(labels):
@@ -89,23 +123,34 @@ def _expand_labels(labels):
         if not text:
             continue
         m = re.fullmatch(r"(\d+\.)\s*(\S+)", text)
-        if m and (m.group(2) in ("K", "Q", "R", "B", "N") or MOVE_RE.fullmatch(m.group(2))):
-            expanded.extend((m.group(1), m.group(2)))
-        else:
-            expanded.append(text)
+        if m:
+            rest = _normalize_move(m.group(2))
+            if rest in ("K", "Q", "R", "B", "N") or MOVE_RE.fullmatch(rest):
+                expanded.extend((m.group(1), rest))
+                continue
+        expanded.append(text)
     return expanded
 
 
 def _find_move_start(cleaned):
-    for i, s in enumerate(cleaned):
-        if not re.fullmatch(r"\d+\.", s):
-            continue
-        for nxt in cleaned[i + 1:i + 4]:
-            if nxt in ("K", "Q", "R", "B", "N") or MOVE_RE.fullmatch(nxt):
-                return i
-            if re.fullmatch(r"\d+\.", nxt):
-                break
+    for target_num in ("1.", None):
+        for i, s in enumerate(cleaned):
+            if not re.fullmatch(r"\d+\.", s):
+                continue
+            if target_num is not None and s != target_num:
+                continue
+            for nxt in cleaned[i + 1:i + 5]:
+                if nxt in ("K", "Q", "R", "B", "N") or MOVE_RE.fullmatch(nxt):
+                    return i
+                if re.fullmatch(r"\d+\.", nxt):
+                    break
     return next((i for i, s in enumerate(cleaned) if re.fullmatch(r"\d+\.", s)), None)
+
+
+_TRAILING_UI = ENDED | {
+    "resign", "abort", "undo", "show hint", "share", "play bots", "analysis",
+    "participants", "games", "explore", "room", "chat", "notes", "draw",
+}
 
 
 def notation(labels):
@@ -116,16 +161,33 @@ def notation(labels):
         return None
     tokens = []
     pending_piece = ""
+    pending_promo = ""
     for i in range(start, len(cleaned)):
         text = cleaned[i]
         if not text:
             continue
+        if pending_promo:
+            if text in ("Q", "R", "B", "N"):
+                tokens.append((pending_promo + text).rstrip("!?"))
+                pending_promo = ""
+                continue
+            if MOVE_RE.fullmatch(pending_promo + text):
+                tokens.append((pending_promo + text).rstrip("!?"))
+                pending_promo = ""
+                continue
+            pending_promo = ""
         if re.fullmatch(r"\d+\.",text):
             pending_piece = ""
             if len(tokens)%2 or int(text[:-1]) != len(tokens)//2+1:
                 raise ValueError("Incomplete move list. Return to the latest move.")
         elif text in ("K","Q","R","B","N"):
             pending_piece = text
+        elif re.fullmatch(r"[a-h1-8x]+=", text):
+            pending_promo = text
+            pending_piece = ""
+        elif tokens and text in ("+", "#"):
+            if not tokens[-1].endswith(("+", "#")):
+                tokens[-1] += text
         elif MOVE_RE.fullmatch(pending_piece + text):
             tokens.append((pending_piece + text).rstrip("!?"))
             pending_piece = ""
@@ -134,11 +196,25 @@ def notation(labels):
             pending_piece = ""
         elif tokens:
             nxt_num = f"{len(tokens) // 2 + 1}."
-            lookahead = cleaned[i + 1:i + 8]
+            lookahead = cleaned[i + 1:i + 11]
+            def _next_is_move(items):
+                for j, x in enumerate(items[:4]):
+                    if MOVE_RE.fullmatch(x):
+                        return True
+                    if x in ("K", "Q", "R", "B", "N") and j + 1 < len(items) and MOVE_RE.fullmatch(x + items[j + 1]):
+                        return True
+                    if re.fullmatch(r"\d+\.", x):
+                        return False
+                return False
+            low = text.lower()
+            if low in _TRAILING_UI:
+                break
             if (len(tokens) % 2 == 0 and nxt_num in lookahead) or (
+                len(tokens) % 2 == 1 and _next_is_move(lookahead)
+            ) or (
                 _INTERSTITIAL_RE.fullmatch(text) and any(
                     MOVE_RE.fullmatch(x) or x in ("K", "Q", "R", "B", "N") or re.fullmatch(r"\d+\.", x)
-                    for x in lookahead[:3]
+                    for x in lookahead[:6]
                 )
             ):
                 continue
@@ -168,64 +244,79 @@ def _square_energy(frame, sq, white):
     return float(cv2.Laplacian(gray, cv2.CV_32F).var())
 
 
-def _disambiguate(board, token, frame_fn, white):
-    candidates = []
-    if re.fullmatch(r"[a-h][1-8][+#]?", token):
+def _candidates(board, token, frame_fn, white):
+    out = []
+    seen = set()
+    bare_square = bool(re.fullmatch(r"[a-h][1-8][+#]?", token))
+    if bare_square:
         try:
-            candidates.append(board.parse_san(token))
+            m = board.parse_san(token)
+            out.append(m)
+            seen.add(m.uci())
         except ValueError:
             pass
     for piece in "KQRBN":
         try:
-            candidates.append(board.parse_san(piece + token))
+            m = board.parse_san(piece + token)
+            if m.uci() not in seen:
+                out.append(m)
+                seen.add(m.uci())
         except ValueError:
             pass
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) > 1 and frame_fn is not None:
+    if not bare_square and not out:
+        try:
+            m = board.parse_san(token)
+            out.append(m)
+        except ValueError:
+            pass
+    if len(out) > 1 and frame_fn is not None:
         frame = frame_fn()
         if frame is not None:
-            return min(candidates, key=lambda m: _square_energy(frame, m.from_square, white))
+            out.sort(key=lambda m: _square_energy(frame, m.from_square, white))
+    return out
+
+
+def _disambiguate(board, token, frame_fn, white):
+    candidates = _candidates(board, token, frame_fn, white)
+    return candidates[0] if candidates else None
+
+
+def _solve_tokens(board, tokens, idx, frame_fn, white, budget):
+    if idx == len(tokens):
+        return board
+    if budget[0] <= 0 or board.is_game_over():
+        return None
+    budget[0] -= 1
+    token = tokens[idx]
+    bare_square = bool(re.fullmatch(r"[a-h][1-8][+#]?", token))
+    candidates = []
+    if not bare_square:
+        try:
+            candidates = [board.parse_san(token)]
+        except ValueError:
+            pass
+    if not candidates:
+        candidates = _candidates(board, token, frame_fn, white)
+    for move in candidates:
+        if not board.is_legal(move):
+            continue
+        nxt = board.copy()
+        nxt.push(move)
+        solved = _solve_tokens(nxt, tokens, idx + 1, frame_fn, white, budget)
+        if solved is not None:
+            return solved
     return None
 
 
 def replay(tokens, frame_fn=None, white=True, prev=None):
     if prev is not None and len(tokens) >= len(prev.move_stack):
-        try:
-            board = prev.copy()
-            for token in tokens[len(prev.move_stack):]:
-                if board.is_game_over():
-                    raise ValueError("Move after end of game.")
-                move = None
-                if frame_fn is not None and re.fullmatch(r"[a-h][1-8][+#]?", token):
-                    move = _disambiguate(board, token, frame_fn, white)
-                if move is None:
-                    try:
-                        move = board.parse_san(token)
-                    except ValueError:
-                        move = _disambiguate(board, token, frame_fn, white)
-                if not move or not board.is_legal(move):
-                    raise ValueError("Incomplete or invalid move history.")
-                board.push(move)
-            return board
-        except ValueError:
-            pass
-    board = chess.Board()
-    for token in tokens:
-        if board.is_game_over():
-            raise ValueError("Move after end of game.")
-        move = None
-        if frame_fn is not None and re.fullmatch(r"[a-h][1-8][+#]?", token):
-            move = _disambiguate(board, token, frame_fn, white)
-        if move is None:
-            try:
-                move = board.parse_san(token)
-            except ValueError:
-                move = _disambiguate(board, token, frame_fn, white)
-        if not move or not board.is_legal(move):
-            raise ValueError("Incomplete or invalid move history.")
-        board.push(move)
-    return board
+        solved = _solve_tokens(prev.copy(), tokens, len(prev.move_stack), frame_fn, white, [400])
+        if solved is not None:
+            return solved
+    solved = _solve_tokens(chess.Board(), tokens, 0, frame_fn, white, [800])
+    if solved is None:
+        raise ValueError("Incomplete or invalid move history.")
+    return solved
 
 
 def explorer_moves(link):
@@ -267,7 +358,14 @@ def _validate_page_controls(exe, url, title, rows, kind):
 
 def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
     visible = _validate_page_controls(exe, url, title, rows, kind)
-    explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if "explorer" in name.lower() and link),None)
+    explorer = None
+    for name, _, _, _, _, link in rows:
+        if "explorer" in name.lower() and link:
+            try:
+                explorer = explorer_moves(link)
+            except ValueError:
+                explorer = None
+            break
     texts = []
     for name,_,_,typ,_,_ in rows:
         if typ==50000 and name.lower() in ("resign","abort"):
@@ -275,7 +373,9 @@ def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
         if typ==50020 and name:
             texts.append(name)
     if kind=="bot" and "Play Bots" in texts:
-        texts = texts[texts.index("Play Bots")+1:]
+        idx = texts.index("Play Bots")
+        if any(re.fullmatch(r"\d+\.", t.strip()) for t in texts[idx + 1:]):
+            texts = texts[idx + 1:]
     if kind=="classroom":
         # Read the first numbered line, excluding analysis tabs and controls.
         start = next((i for i,t in enumerate(texts) if t=="1."),None)
@@ -321,6 +421,27 @@ def _grab_board(rect):
         return None
     with mss.mss() as sct:
         shot = sct.grab({"left": l, "top": t, "width": r - l, "height": b - t})
+        return np.asarray(shot)[:, :, :3]
+
+
+def _grab_ocr_crop(hwnd, rect):
+    if not rect:
+        return None
+    l, t, r, b = rect
+    w, h = r - l, b - t
+    if w < 240 or h < 240:
+        return None
+    pad = max(60, int(w * 0.16))
+    try:
+        wl, wt, wr, wb = win32gui.GetWindowRect(hwnd)
+    except Exception:
+        wl, wt, wr, wb = l - pad, t - pad, r + pad, b + pad
+    cl, ct = max(wl, l - pad), max(wt, t - pad)
+    cr, cb = min(wr, r + pad), min(wb, b + pad)
+    if cr - cl < 240 or cb - ct < 240:
+        return None
+    with mss.mss() as sct:
+        shot = sct.grab({"left": cl, "top": ct, "width": cr - cl, "height": cb - ct})
         return np.asarray(shot)[:, :, :3]
 
 
@@ -377,9 +498,23 @@ def snapshot(hwnd,kind=None,white=True,prev=None):
     return board, detected
 
 
-def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, tracker=None):
+_LAST_UIA_WARN = None
+
+
+def _warn_uia_once(exc):
+    global _LAST_UIA_WARN
+    msg = str(exc)
+    if msg != _LAST_UIA_WARN and "Waiting for the next move" not in msg:
+        _LAST_UIA_WARN = msg
+        logging.warning("UIA sync fallback: %s", msg)
+
+
+def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, tracker=None, force_sync=False):
     from core.access import browser_document, clear_board_cache, read_nodes
+    from core.ocr import board_from_ocr, read_board, step_by_ocr
     from core.vision import FrameTracker, Uncertain, detect_orientation, transition_any
+    if force_sync:
+        clear_board_cache()
     client, doc, exe, url, title = browser_document(hwnd)
     if doc.CurrentIsOffscreen:
         raise ValueError("Restore the Chess.com window.")
@@ -400,117 +535,134 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
     if tracker is not None and (frame is None or frame.shape[:2] != tracker.shape):
         tracker = None
 
-    if tracker is None and recognizer is None and frame is not None:
-        detected_white, new_rec = detect_orientation(frame, strict_only=True)
-        if new_rec is not None:
-            recognizer = new_rec
-            effective_white = detected_white
-        else:
-            seed = None
-            try:
-                seed = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-            except ValueError:
-                pass
-            if seed is not None:
-                detected_white, new_rec = detect_orientation(frame, seed)
-                if detected_white is not None:
-                    if detected_white != effective_white:
-                        effective_white = detected_white
-                        try:
-                            seed = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-                        except ValueError:
-                            pass
-                    if new_rec is not None:
-                        recognizer = new_rec
-                    tracker = FrameTracker(frame, effective_white, seed)
-                    return seed, detected, effective_white, recognizer, tracker
-                other_white = not effective_white
-                try:
-                    other_seed = position(exe, url, title, rows, target, frame_fn, other_white, prev)
-                    detected_white, new_rec = detect_orientation(frame, other_seed)
-                    if detected_white is not None:
-                        effective_white = detected_white
-                        if new_rec is not None:
-                            recognizer = new_rec
-                        tracker = FrameTracker(frame, effective_white, other_seed)
-                        return other_seed, detected, effective_white, recognizer, tracker
-                except ValueError:
-                    pass
-
-    if recognizer is not None and frame is not None and prev is not None:
+    def _run_ocr():
+        crop = _grab_ocr_crop(hwnd, board_rect)
+        if crop is None:
+            return None
         try:
-            observed = recognizer.read(frame)
-            if observed == chess.Board().piece_map() and len(prev.move_stack) > 0:
-                fresh = chess.Board()
-                if tracker is not None:
-                    tracker.sync(frame, effective_white, fresh)
-                return fresh, detected, effective_white, recognizer, tracker
-            if observed == prev.piece_map():
-                try:
-                    uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-                    if len(uia_board.move_stack) > len(prev.move_stack) and uia_board.piece_map() == observed:
-                        if tracker is not None:
-                            tracker.sync(frame, effective_white, uia_board)
-                        return uia_board, detected, effective_white, recognizer, tracker
-                except ValueError:
-                    pass
-                return prev, detected, effective_white, recognizer, tracker
-            try:
-                step = transition_any(prev, observed)
-                if step:
-                    board = prev.copy()
-                    for m in step:
-                        board.push(m)
-                    if tracker is not None:
-                        tracker.sync(frame, effective_white, board)
-                    return board, detected, effective_white, recognizer, tracker
-            except Uncertain:
-                pass
-        except Uncertain:
-            pass
+            return read_board(crop)
+        except Exception as exc:
+            _warn_uia_once(f"OCR skipped: {exc}")
+            return None
 
-    if tracker is not None and frame is not None and prev is not None:
+    # Initial connection / Refresh / Recovery: combine UIA and 2D Chess OCR.
+    if prev is None or tracker is None:
+        ocr = _run_ocr()
+        if ocr is not None and ocr.flipped is not None:
+            effective_white = not ocr.flipped
+        seed = None
+        try:
+            seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
+        except ValueError as exc:
+            _warn_uia_once(exc)
+        if seed is not None and ocr is not None and seed.board_fen() == ocr.board_fen:
+            if ocr.flipped is None:
+                det_w, new_rec = detect_orientation(frame, seed)
+                if det_w is not None:
+                    effective_white = det_w
+                if new_rec is not None:
+                    recognizer = new_rec
+            if frame is not None:
+                try:
+                    tracker = FrameTracker(frame, effective_white, seed)
+                except Uncertain:
+                    pass
+            return seed, detected, effective_white, recognizer, tracker
+        if ocr is not None:
+            turn_hint = ("b" if len(seed.move_stack) % 2 else "w") if seed is not None else None
+            ocr_board = board_from_ocr(ocr, fallback_white=effective_white, fallback_turn=turn_hint)
+            if ocr_board is not None:
+                if ocr.flipped is None and frame is not None:
+                    det_w, _ = detect_orientation(frame, ocr_board)
+                    if det_w is not None:
+                        effective_white = det_w
+                if frame is not None:
+                    try:
+                        tracker = FrameTracker(frame, effective_white, ocr_board)
+                    except Uncertain:
+                        pass
+                return ocr_board, detected, effective_white, recognizer, tracker
+        if seed is not None:
+            if frame is not None:
+                det_w, new_rec = detect_orientation(frame, seed)
+                if det_w is not None and det_w != effective_white:
+                    effective_white = det_w
+                    try:
+                        seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
+                    except ValueError:
+                        pass
+                if new_rec is not None:
+                    recognizer = new_rec
+                try:
+                    tracker = FrameTracker(frame, effective_white, seed)
+                except Uncertain:
+                    pass
+            return seed, detected, effective_white, recognizer, tracker
+        raise ValueError("Waiting for Chess.com board to appear.")
+
+    # Periodic 0.5s full sync or fast FrameTracker step.
+    uia_board = None
+    try:
+        uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+    except ValueError as exc:
+        _warn_uia_once(exc)
+
+    if uia_board is not None:
+        n_uia, n_prev = len(uia_board.move_stack), len(prev.move_stack)
+        if (n_uia > n_prev and uia_board.board_fen() != prev.board_fen()) or (n_uia < n_prev and n_uia <= 1):
+            if n_uia <= 1 and n_prev > n_uia:
+                recognizer = None
+                clear_board_cache()
+            det_w, new_rec = detect_orientation(frame, uia_board) if frame is not None else (None, None)
+            if det_w is not None:
+                effective_white = det_w
+            if new_rec is not None:
+                recognizer = new_rec
+            if frame is not None:
+                tracker.sync(frame, effective_white, uia_board)
+            return uia_board, detected, effective_white, recognizer, tracker
+
+    moved = False
+    if tracker is not None and frame is not None:
         if tracker.white != effective_white:
             tracker.sync(frame, effective_white, prev)
         try:
             step = tracker.step(frame)
             if step:
-                return tracker.board.copy(), detected, effective_white, recognizer, tracker
+                moved = True
+                board = tracker.board.copy()
+                if uia_board is not None and uia_board.board_fen() == board.board_fen() and len(uia_board.move_stack) >= len(board.move_stack):
+                    return uia_board, detected, effective_white, recognizer, tracker
+                return board, detected, effective_white, recognizer, tracker
         except Uncertain:
             clear_board_cache()
             tracker = None
-        # Check if UIA moved ahead (e.g. brand-new game reset or multi-move jump).
-        try:
-            uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-            n_uia, n_prev = len(uia_board.move_stack), len(prev.move_stack)
-            if n_uia > n_prev or (n_uia < n_prev and n_uia <= 1):
-                if n_uia <= 1 and n_prev > n_uia:
-                    recognizer = None
-                detected_white, new_rec = detect_orientation(frame, uia_board)
-                if detected_white is not None:
-                    effective_white = detected_white
-                if new_rec is not None:
-                    recognizer = new_rec
-                if tracker is not None:
-                    tracker.sync(frame, effective_white, uia_board)
-                return uia_board, detected, effective_white, recognizer, tracker
-        except ValueError:
-            pass
-        return prev, detected, effective_white, recognizer, tracker
 
-    board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-    if frame is not None:
-        detected_white, new_rec = detect_orientation(frame, board)
-        if detected_white is not None:
-            effective_white = detected_white
-        if new_rec is not None:
-            recognizer = new_rec
-        if tracker is None:
-            try:
-                tracker = FrameTracker(frame, effective_white, board)
-            except Uncertain:
-                pass
-    return board, detected, effective_white, recognizer, tracker
+    if force_sync and not moved:
+        ocr = _run_ocr()
+        if ocr is not None:
+            if ocr.flipped is not None:
+                effective_white = not ocr.flipped
+            if uia_board is not None and uia_board.board_fen() == ocr.board_fen and uia_board.board_fen() != prev.board_fen():
+                if frame is not None:
+                    tracker = FrameTracker(frame, effective_white, uia_board)
+                return uia_board, detected, effective_white, recognizer, tracker
+            if ocr.board_fen != prev.board_fen():
+                steps = step_by_ocr(prev, ocr.board_fen)
+                if steps:
+                    nxt = prev.copy()
+                    for m in steps:
+                        nxt.push(m)
+                    if frame is not None:
+                        tracker = FrameTracker(frame, effective_white, nxt)
+                    return nxt, detected, effective_white, recognizer, tracker
+                ocr_board = board_from_ocr(ocr, fallback_white=effective_white)
+                if ocr_board is not None:
+                    if frame is not None:
+                        tracker = FrameTracker(frame, effective_white, ocr_board)
+                    return ocr_board, detected, effective_white, recognizer, tracker
+
+    return prev, detected, effective_white, recognizer, tracker
 
 
 class Monitor(QObject):
@@ -536,16 +688,22 @@ class Monitor(QObject):
             stable = message = last_hwnd = prev_board = last_kind = recognizer = tracker = None
             last_white = white
             misses = 0
+            last_sync = 0.0
             while not stop.is_set():
                 hwnd = _find_chess_window(last_hwnd)
                 if hwnd != last_hwnd:
                     recognizer = None
                     tracker = None
                     prev_board = None
+                    last_sync = 0.0
+                now = time.monotonic()
+                force_sync = (now - last_sync) >= 0.5
                 try:
                     board, detected, effective_white, recognizer, tracker = _poll_snapshot(
-                        hwnd, kind, last_white, prev_board if hwnd == last_hwnd else None, recognizer, tracker
+                        hwnd, kind, last_white, prev_board if hwnd == last_hwnd else None, recognizer, tracker, force_sync
                     )
+                    if force_sync:
+                        last_sync = now
                     if stop.is_set():
                         return
                     misses = 0
@@ -557,7 +715,7 @@ class Monitor(QObject):
                     if detected != last_kind:
                         last_kind = detected
                         self.update.emit(version,"source",detected)
-                    key = hwnd,tuple(board.move_stack)
+                    key = hwnd, board.board_fen(), board.turn, tuple(board.move_stack)
                     if stable != key:
                         stable = key
                         message = None
