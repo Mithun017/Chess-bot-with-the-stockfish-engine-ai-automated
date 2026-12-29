@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ChessMind AI · Stockfish 19 + 2D OCR</title>
+<style>
+  :root {
+    --bg: #0b1116;
+    --panel: #111a21;
+    --card: #16222b;
+    --field: #1e2e39;
+    --border: #263946;
+    --fg: #eef6f8;
+    --muted: #93aab8;
+    --accent: #45dfab;
+    --accent-dim: rgba(69, 223, 171, 0.14);
+    --cyan: #73d6ff;
+    --yellow: #ffda72;
+    --red: #ff7886;
+    --orange: #ffa963;
+    --purple: #cf9bff;
+    --light-sq: #dbe6df;
+    --dark-sq: #5e8275;
+    --sel-sq: rgba(255, 218, 114, 0.55);
+    --last-sq: rgba(115, 214, 255, 0.35);
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13.5px;
+    line-height: 1.45;
+    min-height: 100vh;
+  }
+  .shell {
+    width: 100%;
+    max-width: 440px;
+    min-height: 100vh;
+    margin: 0 auto;
+    background: var(--panel);
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    padding: 12px 13px;
+    gap: 10px;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .brand-wrap {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    min-width: 0;
+  }
+  .logo {
+    width: 32px;
+    height: 32px;
+    border-radius: 6px;
+    background: var(--accent);
+    color: #07221a;
+    display: grid;
+    place-items: center;
+    font-weight: 800;
+    font-size: 19px;
+    flex-shrink: 0;
+  }
+  .brand {
+    font-size: 16.5px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+    white-space: nowrap;
+  }
+  .engine-line {
+    font-size: 11.5px;
+    color: var(--accent);
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .btn-row {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+    flex-wrap: wrap;
+  }
+  button, select, input {
+    font: inherit;
+    color: var(--fg);
+    background: var(--field);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 5px 10px;
+    cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  button:hover { border-color: var(--accent); color: var(--accent); }
+  button.primary {
+    background: var(--accent);
+    color: #07221a;
+    border-color: var(--accent);
+    font-weight: 700;
+  }
+  button.primary:hover { background: #6ce9be; color: #07221a; }
+  button.active {
+    background: var(--accent-dim);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  button:disabled { opacity: 0.45; cursor: default; }
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 6px 8px;
+  }
+  .segmented {
+    display: inline-flex;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .segmented button {
+    border: none;
+    background: transparent;
+    padding: 4px 9px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    border-radius: 4px;
+  }
+  .segmented button.active {
+    background: var(--field);
+    color: var(--fg);
+  }
+  .status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 2px 2px;
+  }
+  .status-pill {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 15px;
+    font-weight: 650;
+  }
+  .dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
+  }
+  .meta-line {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .kicker {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.9px;
+    color: var(--muted);
+    text-transform: uppercase;
+  }
+  .hero {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+  }
+  .board-wrap {
+    position: relative;
+    width: 168px;
+    height: 168px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    overflow: hidden;
+    user-select: none;
+  }
+  .board-grid {
+    display: grid;
+    grid-template-columns: repeat(8, 1fr);
+    grid-template-rows: repeat(8, 1fr);
+    width: 100%;
+    height: 100%;
+  }
+  .sq {
+    position: relative;
+    display: grid;
+    place-items: center;
+    font-size: 17px;
+    line-height: 1;
+    cursor: pointer;
+  }
+  .sq.light { background: var(--light-sq); }
+  .sq.dark { background: var(--dark-sq); }
+  .sq.last::after, .sq.selected::after, .sq.legal::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  .sq.last::after { background: var(--last-sq); }
+  .sq.selected::after { background: var(--sel-sq); }
+  .sq.legal::before {
+    inset: 32%;
+    border-radius: 50%;
+    background: rgba(16, 40, 34, 0.42);
+    z-index: 2;
+  }
+  .piece-glyph {
+    position: relative;
+    z-index: 1;
+    font-size: 17.5px;
+    line-height: 1;
+    pointer-events: none;
+  }
+  .piece-w { color: #ffffff; text-shadow: 0 1px 2px rgba(0,0,0,0.85), 0 0 1px #000; }
+  .piece-b { color: #161b20; text-shadow: 0 1px 0 rgba(255,255,255,0.28); }
+  .coord {
+    position: absolute;
+    font-size: 7.5px;
+    font-weight: 700;
+    opacity: 0.65;
+    pointer-events: none;
+  }
+  .coord-file { right: 1px; bottom: 0; }
+  .coord-rank { left: 1px; top: 0; }
+  .sq.light .coord { color: #2b453b; }
+  .sq.dark .coord { color: #e9f3ee; }
+  .arrow-layer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .move-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .best-san-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .san {
+    font-size: 28px;
+    font-weight: 800;
+    color: var(--accent);
+    line-height: 1.1;
+  }
+  .san.stale { opacity: 0.55; }
+  .squares {
+    font-size: 16px;
+    font-weight: 650;
+    letter-spacing: 0.3px;
+  }
+  .eval-text {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--cyan);
+  }
+  .badge {
+    display: inline-block;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 11px;
+    font-weight: 600;
+    background: var(--field);
+    color: var(--muted);
+    width: fit-content;
+  }
+  .eval-bar-track, .odds-track {
+    width: 100%;
+    height: 6px;
+    background: #23333e;
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .eval-bar-fill {
+    height: 100%;
+    background: var(--accent);
+    transition: width 0.18s ease;
+  }
+  .odds-track {
+    height: 8px;
+    display: flex;
+  }
+  .odds-win { background: var(--accent); transition: width 0.2s ease; }
+  .odds-draw { background: #5a7888; transition: width 0.2s ease; }
+  .odds-loss { background: #d96b79; transition: width 0.2s ease; }
+  .instruction {
+    font-size: 14.5px;
+    font-weight: 650;
+  }
+  .reason {
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .ai-box {
+    background: rgba(115, 214, 255, 0.06);
+    border: 1px solid rgba(115, 214, 255, 0.22);
+    border-radius: 7px;
+    padding: 8px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+  .ai-text {
+    font-size: 13px;
+    color: #dbeaf0;
+  }
+  .odds-headline {
+    font-size: 17px;
+    font-weight: 750;
+    color: var(--cyan);
+  }
+  .kv-row {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 12.5px;
+  }
+  .sandbox-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .fen-row {
+    display: flex;
+    gap: 5px;
+  }
+  .fen-row input {
+    flex: 1;
+    min-width: 0;
+    cursor: text;
+    font-size: 11.5px;
+    padding: 4px 7px;
+  }
+  .footer {
+    margin-top: auto;
+    font-size: 11.5px;
+    color: var(--muted);
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding-top: 2px;
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="header">
+    <div class="brand-wrap">
+      <div class="logo">♞</div>
+      <div style="min-width:0">
+        <div class="brand">Stockfish · ChessMind AI</div>
+        <div id="engine-status" class="engine-line">Starting Stockfish…</div>
+      </div>
+    </div>
+    <div class="btn-row">
+      <button id="btn-refresh" type="button" class="primary" title="Force resync board and re-analyze">Refresh</button>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <div class="segmented" role="group" aria-label="Mode">
+      <button id="mode-live" type="button">Live Chess.com</button>
+      <button id="mode-local" type="button">Simulator</button>
+    </div>
+    <div class="segmented" role="group" aria-label="Your Side">
+      <button id="side-white" type="button">White</button>
+      <button id="side-black" type="button">Black</button>
+    </div>
+    <select id="speed-select" aria-label="Search speed" style="padding:3px 6px;font-size:12px;">
+      <option value="Fast">Fast</option>
+      <option value="Balanced">Balanced</option>
+      <option value="Deep">Deep</option>
+    </select>
+  </div>
+
+  <div class="status-bar">
+    <div class="status-pill">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text">Checking Chess.com…</span>
+    </div>
+    <span id="session-meta" class="meta-line">Move 1</span>
+  </div>
+
+  <div class="card">
+    <div class="hero">
+      <div class="board-wrap" id="board-wrap">
+        <div class="board-grid" id="board-grid"></div>
+        <svg class="arrow-layer" id="arrow-layer" viewBox="0 0 800 800">
+          <defs>
+            <marker id="arrowhead" markerWidth="4" markerHeight="4" refX="2.7" refY="2" orient="auto">
+              <polygon points="0 0, 4 2, 0 4" fill="#2d7dff"/>
+            </marker>
+          </defs>
+          <line id="best-arrow" x1="0" y1="0" x2="0" y2="0" stroke="#2d7dff" stroke-width="22" stroke-linecap="round" marker-end="url(#arrowhead)" opacity="0"/>
+        </svg>
+      </div>
+      <div class="move-info">
+        <div class="kicker">BEST MOVE</div>
+        <div class="best-san-row">
+          <span id="best-san" class="san">—</span>
+        </div>
+        <div id="best-squares" class="squares">From → To</div>
+        <div id="best-eval" class="eval-text">—</div>
+        <span id="analyzing-badge" class="badge">Standby</span>
+      </div>
+    </div>
+
+    <div class="eval-bar-track">
+      <div id="eval-bar" class="eval-bar-fill" style="width:50%"></div>
+    </div>
+
+    <div id="best-instruction" class="instruction">Waiting for board position…</div>
+    <div id="best-reason" class="reason"></div>
+
+    <div class="ai-box">
+      <div class="kicker" style="color:var(--cyan)">NVIDIA AI COACH</div>
+      <div id="ai-advice" class="ai-text">Plain-English piece and plan explanation will appear here on your turn.</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="kicker" id="last-title">LAST MOVE</div>
+    <div id="last-text" style="font-size:13.5px;">No moves yet.</div>
+  </div>
+
+  <div class="card">
+    <div class="kicker">GAME OUTLOOK</div>
+    <div id="win-odds" class="odds-headline">Win odds: 50% · Balanced game</div>
+    <div class="odds-track">
+      <div id="odds-win" class="odds-win" style="width:33%"></div>
+      <div id="odds-draw" class="odds-draw" style="width:34%"></div>
+      <div id="odds-loss" class="odds-loss" style="width:33%"></div>
+    </div>
+    <div id="win-split" class="meta-line">Win 0% · Draw 100% · Opponent 0%</div>
+    <div class="kv-row">
+      <span id="outlook-material" style="font-weight:600;">Material is equal</span>
+      <span id="outlook-phase" class="meta-line">Opening</span>
+    </div>
+    <div id="outlook-king" class="meta-line">Your king is safe</div>
+    <div id="outlook-tip" class="reason">Develop knights and bishops toward the center and protect your king early.</div>
+  </div>
+
+  <div id="live-actions" class="card" style="display:none">
+    <div class="kicker">OPEN CHESS.COM (RIGHT SIDE)</div>
+    <div class="btn-row">
+      <button type="button" data-open="desktop">Play Bots</button>
+      <button type="button" data-open="online">Play Online</button>
+      <button type="button" data-open="classroom">Classroom</button>
+    </div>
+  </div>
+
+  <div id="sandbox-actions" class="card sandbox-controls" style="display:none">
+    <div class="kicker">SIMULATOR CONTROLS (CLICK BOARD TO MOVE)</div>
+    <div class="btn-row">
+      <button id="btn-play-best" type="button" class="primary">Play Best Move</button>
+      <button id="btn-undo" type="button">Undo</button>
+      <button id="btn-reset" type="button">Reset</button>
+      <button id="btn-midgame" type="button">Test Move 20</button>
+    </div>
+    <div class="fen-row">
+      <input id="fen-input" type="text" placeholder="Paste any mid-game FEN and click Load">
+      <button id="btn-load-fen" type="button">Load</button>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span id="footer-left">Depth —</span>
+    <span id="footer-right">2d-chess-ocr + Stockfish 19</span>
+  </div>
+</div>
+
+<script>
+(() => {
+  const PIECE_UNICODE = {
+    K: "♔", Q: "♕", R: "♖", B: "♗", N: "♘", P: "♙",
+    k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟",
+  };
+  const STATUS_COLORS = {
+    green: "#45dfab",
+    blue: "#73d6ff",
+    yellow: "#ffda72",
+    orange: "#ffa963",
+    red: "#ff7886",
+    purple: "#cf9bff",
+    gray: "#93aab8",
+  };
+
+  let lastSeq = -1;
+  let currentState = null;
+  let selectedSq = null;
+  let boardCells = [];
+
+  const gridEl = document.getElementById("board-grid");
+  for (let idx = 0; idx < 64; idx++) {
+    const cell = document.createElement("div");
+    cell.className = "sq";
+    const glyph = document.createElement("span");
+    glyph.className = "piece-glyph";
+    const coordRank = document.createElement("span");
+    coordRank.className = "coord coord-rank";
+    const coordFile = document.createElement("span");
+    coordFile.className = "coord coord-file";
+    cell.appendChild(glyph);
+    cell.appendChild(coordRank);
+    cell.appendChild(coordFile);
+    cell.addEventListener("click", () => onSquareClick(cell.dataset.sq));
+    gridEl.appendChild(cell);
+    boardCells.push({ cell, glyph, coordRank, coordFile });
+  }
+
+  function expandBoardFen(boardFen) {
+    const rows = (boardFen || "8/8/8/8/8/8/8/8").split("/");
+    const map = {};
+    for (let r = 0; r < 8; r++) {
+      let c = 0;
+      for (const ch of (rows[r] || "")) {
+        if (ch >= "1" && ch <= "8") {
+          c += parseInt(ch, 10);
+        } else {
+          const sq = String.fromCharCode(97 + c) + String(8 - r);
+          map[sq] = ch;
+          c += 1;
+        }
+      }
+    }
+    return map;
+  }
+
+  function sqCenter(sq, whitePerspective) {
+    const file = sq.charCodeAt(0) - 97;
+    const rank = parseInt(sq[1], 10) - 1;
+    const col = whitePerspective ? file : 7 - file;
+    const row = whitePerspective ? 7 - rank : rank;
+    return [col * 100 + 50, row * 100 + 50];
+  }
+
+  function renderBoard(s) {
+    const white = s.your_side === "white";
+    const pieces = expandBoardFen(s.board_fen);
+    const legal = new Set(s.legal_moves || []);
+    const legalTargets = new Set();
+    if (selectedSq && s.mode === "local") {
+      for (const uci of legal) {
+        if (uci.startsWith(selectedSq)) {
+          legalTargets.add(uci.slice(2, 4));
+        }
+      }
+    }
+    const lastFrom = s.last_move ? s.last_move.from : null;
+    const lastTo = s.last_move ? s.last_move.to : null;
+
+    for (let i = 0; i < 64; i++) {
+      const r = Math.floor(i / 8);
+      const c = i % 8;
+      const file = white ? c : 7 - c;
+      const rank = white ? 7 - r : r;
+      const sq = String.fromCharCode(97 + file) + String(rank + 1);
+      const isLight = (file + rank) % 2 === 1;
+      const { cell, glyph, coordRank, coordFile } = boardCells[i];
+      cell.dataset.sq = sq;
+      let cls = "sq " + (isLight ? "light" : "dark");
+      if (sq === lastFrom || sq === lastTo) cls += " last";
+      if (sq === selectedSq) cls += " selected";
+      if (legalTargets.has(sq)) cls += " legal";
+      if (cell.className !== cls) cell.className = cls;
+
+      const p = pieces[sq] || "";
+      const sym = PIECE_UNICODE[p] || "";
+      if (glyph.textContent !== sym) glyph.textContent = sym;
+      const pCls = "piece-glyph " + (p && p === p.toUpperCase() ? "piece-w" : p ? "piece-b" : "");
+      if (glyph.className !== pCls) glyph.className = pCls;
+
+      const rText = c === 0 ? String(rank + 1) : "";
+      const fText = r === 7 ? String.fromCharCode(97 + file) : "";
+      if (coordRank.textContent !== rText) coordRank.textContent = rText;
+      if (coordFile.textContent !== fText) coordFile.textContent = fText;
+    }
+
+    const arrow = document.getElementById("best-arrow");
+    if (s.best && s.best.from && s.best.to && !s.best.stale && !s.game_over) {
+      const [x1, y1] = sqCenter(s.best.from, white);
+      const [x2, y2] = sqCenter(s.best.to, white);
+      const dx = x2 - x1, dy = y2 - y1;
+      const dist = Math.hypot(dx, dy) || 1;
+      const shrink = 22;
+      arrow.setAttribute("x1", x1);
+      arrow.setAttribute("y1", y1);
+      arrow.setAttribute("x2", x2 - (dx / dist) * shrink);
+      arrow.setAttribute("y2", y2 - (dy / dist) * shrink);
+      arrow.setAttribute("opacity", "0.9");
+    } else {
+      arrow.setAttribute("opacity", "0");
+    }
+  }
+
+  function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function render(s) {
+    currentState = s;
+    setText("engine-status", s.engine_status || "Stockfish 19 connected");
+    document.getElementById("mode-live").classList.toggle("active", s.mode === "live");
+    document.getElementById("mode-local").classList.toggle("active", s.mode === "local");
+    document.getElementById("side-white").classList.toggle("active", s.your_side === "white");
+    document.getElementById("side-black").classList.toggle("active", s.your_side === "black");
+    const speedSel = document.getElementById("speed-select");
+    if (speedSel.value !== s.speed) speedSel.value = s.speed;
+
+    document.getElementById("status-dot").style.background = STATUS_COLORS[s.status_kind] || STATUS_COLORS.gray;
+    setText("status-text", s.status);
+    const metaPrefix = s.mode === "live" ? `${s.source_label} · Playing ${s.your_side === "white" ? "White" : "Black"} · ` : "Simulator · ";
+    setText("session-meta", `${metaPrefix}Move ${s.move_number}`);
+
+    if (selectedSq && s.mode !== "local") selectedSq = null;
+    renderBoard(s);
+
+    const best = s.best;
+    const sanEl = document.getElementById("best-san");
+    if (best) {
+      setText("best-san", best.san);
+      sanEl.classList.toggle("stale", Boolean(best.stale));
+      setText("best-squares", `${best.from.toUpperCase()} → ${best.to.toUpperCase()}`);
+      setText("best-eval", best.eval_text);
+      document.getElementById("eval-bar").style.width = `${best.bar_pct}%`;
+      setText("best-instruction", best.instruction);
+      setText("best-reason", best.reason || (best.pv_san ? `Line: ${best.pv_san}` : ""));
+      setText("ai-advice", s.ai_loading ? "Thinking in plain English…" : (best.ai_advice || best.reason || "Follow Stockfish's best move cleanly."));
+      setText("footer-left", `Depth ${best.depth} · ${best.duration}s`);
+    } else {
+      setText("best-san", "—");
+      sanEl.classList.remove("stale");
+      setText("best-squares", "From → To");
+      setText("best-eval", "—");
+      document.getElementById("eval-bar").style.width = "50%";
+      setText("best-instruction", s.error || (s.mode === "live" ? "Focus Chess.com to sync automatically." : "Click a piece on the board to make a move."));
+      setText("best-reason", "");
+      setText("ai-advice", s.ai_loading ? "Thinking in plain English…" : "Plain-English move explanation appears here.");
+      setText("footer-left", "Depth —");
+    }
+
+    const badge = s.analyzing ? "Updating…" : (best && best.stale ? "Opponent turn" : (best ? "Ready" : "Standby"));
+    setText("analyzing-badge", badge);
+
+    if (s.last_move) {
+      setText("last-title", s.last_move.by_opponent ? "OPPONENT'S LAST MOVE" : "LAST MOVE");
+      setText("last-text", s.last_move.text);
+    } else {
+      setText("last-title", "LAST MOVE");
+      setText("last-text", "No moves yet.");
+    }
+
+    const o = s.outlook;
+    setText("win-odds", `Win odds: ${o.win_odds}% · ${o.label}`);
+    document.getElementById("odds-win").style.width = `${o.win_pct}%`;
+    document.getElementById("odds-draw").style.width = `${o.draw_pct}%`;
+    document.getElementById("odds-loss").style.width = `${o.loss_pct}%`;
+    setText("win-split", `Exact: Win ${o.win_pct}% · Draw ${o.draw_pct}% · Opponent ${o.loss_pct}%`);
+    setText("outlook-material", o.material);
+    setText("outlook-phase", o.phase);
+    setText("outlook-king", o.king_status);
+    setText("outlook-tip", o.tip);
+
+    document.getElementById("live-actions").style.display = s.mode === "live" ? "flex" : "none";
+    document.getElementById("sandbox-actions").style.display = s.mode === "local" ? "flex" : "none";
+    document.getElementById("btn-play-best").disabled = !(s.mode === "local" && best && !best.stale && !s.game_over);
+    document.getElementById("btn-undo").disabled = !(s.mode === "local" && (s.moves || []).length > 0);
+  }
+
+  async function api(url, body = null) {
+    const opts = body === null ? { method: "GET" } : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    };
+    const res = await fetch(url, opts);
+    const data = await res.json();
+    if (data && typeof data.seq === "number") {
+      lastSeq = data.seq;
+      render(data);
+    }
+    return data;
+  }
+
+  async function onSquareClick(sq) {
+    if (!currentState || currentState.mode !== "local" || currentState.game_over) return;
+    if (selectedSq && selectedSq !== sq) {
+      const match = (currentState.legal_moves || []).find(u => u.startsWith(selectedSq + sq));
+      if (match) {
+        selectedSq = null;
+        await api("/api/move", { uci: match });
+        return;
+      }
+    }
+    const pieces = expandBoardFen(currentState.board_fen);
+    const p = pieces[sq] || "";
+    const isTurnPiece = p && ((currentState.turn === "white") === (p === p.toUpperCase()));
+    selectedSq = (selectedSq === sq || !isTurnPiece) ? null : sq;
+    renderBoard(currentState);
+  }
+
+  document.getElementById("btn-refresh").addEventListener("click", () => api("/api/refresh", {}));
+  document.getElementById("mode-live").addEventListener("click", () => api("/api/mode", { mode: "live" }));
+  document.getElementById("mode-local").addEventListener("click", () => api("/api/mode", { mode: "local" }));
+  document.getElementById("side-white").addEventListener("click", () => api("/api/side", { white: true }));
+  document.getElementById("side-black").addEventListener("click", () => api("/api/side", { white: false }));
+  document.getElementById("speed-select").addEventListener("change", (e) => api("/api/speed", { speed: e.target.value }));
+  document.getElementById("btn-play-best").addEventListener("click", () => {
+    if (currentState && currentState.best && currentState.best.uci) {
+      selectedSq = null;
+      api("/api/move", { uci: currentState.best.uci });
+    }
+  });
+  document.getElementById("btn-undo").addEventListener("click", () => { selectedSq = null; api("/api/undo", {}); });
+  document.getElementById("btn-reset").addEventListener("click", () => { selectedSq = null; api("/api/reset", {}); });
+  document.getElementById("btn-midgame").addEventListener("click", () => {
+    selectedSq = null;
+    api("/api/fen", { fen: "5knr/p4ppp/1P1q4/3p4/1R1n2P1/7P/P4P2/2BR2K1 b - - 0 20" });
+  });
+  document.getElementById("btn-load-fen").addEventListener("click", () => {
+    const val = document.getElementById("fen-input").value.trim();
+    if (val) {
+      selectedSq = null;
+      api("/api/fen", { fen: val });
+    }
+  });
+  for (const btn of document.querySelectorAll("[data-open]")) {
+    btn.addEventListener("click", () => api("/api/open_chess", { target: btn.dataset.open }));
+  }
+
+  async function poll() {
+    try {
+      const res = await fetch("/api/state", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.seq !== lastSeq) {
+          lastSeq = data.seq;
+          render(data);
+        }
+      }
+    } catch (_) {
+    } finally {
+      setTimeout(poll, 220);
+    }
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

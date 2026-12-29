@@ -72,13 +72,7 @@ class Controller(QObject):
         self.watch = QTimer(self)
         self.watch.timeout.connect(self.check_focus)
         self.watch.start(120)
-        if shortcuts and not getattr(sys, "frozen", False):
-            self._watch_files = self._scan_files()
-            self.reloader = QTimer(self)
-            self.reloader.timeout.connect(self._check_reload)
-            self.reloader.start(1500)
-        else:
-            self.reloader = None
+        self.reloader = None
 
     @staticmethod
     def _scan_files():

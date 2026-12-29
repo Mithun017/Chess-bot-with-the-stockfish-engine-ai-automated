@@ -34,3 +34,10 @@ def browser_args(mode, area, panel_x):
 def open_practice(mode, area, panel_x):
     # No remote debugging, profile modifications or access to browser storage.
     subprocess.Popen([str(browser()), *browser_args(mode, area, panel_x)])
+
+
+def open_web_panel(url, area, width=420):
+    args = [f"--window-position={area.x()},{area.y()}",
+            f"--window-size={width},{area.height()}",
+            f"--app={url}"]
+    subprocess.Popen([str(browser()), *args])

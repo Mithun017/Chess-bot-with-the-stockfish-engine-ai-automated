@@ -1,18 +1,92 @@
 import logging
 import sys
+import time
 import traceback
 
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtCore import QTimer
-from core.config import DATA, settings
-from core.config import binary
-from core.launcher import browser
+from core.config import DATA, settings, binary
+from core.launcher import browser, open_practice, open_web_panel
 from ui.board import icon
 from ui.controller import Controller
 
 
+def _work_area():
+    class Area:
+        def __init__(self, l, t, r, b):
+            self._l, self._t, self._r, self._b = l, t, r, b
+        def x(self): return self._l
+        def y(self): return self._t
+        def width(self): return self._r - self._l
+        def height(self): return self._b - self._t
+        def right(self): return self._r - 1
+    try:
+        import ctypes
+        from ctypes import wintypes
+        rect = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+            return Area(rect.left, rect.top, rect.right, rect.bottom)
+    except Exception:
+        pass
+    return Area(0, 0, 1536, 912)
+
+
+def _server_running(port):
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f"http://127.0.0.1:{port}/api/state", timeout=0.6) as resp:
+            return resp.status == 200
+    except Exception:
+        return False
+
+
+def _run_web(mode, headless=False):
+    from services.web_server import start_server
+    cfg = settings()
+    initial_mode = "local" if mode == "local" else "live"
+    port = 18765
+    for idx, arg in enumerate(sys.argv):
+        if arg.startswith("--port="):
+            port = int(arg.split("=", 1)[1])
+        elif arg == "--port" and idx + 1 < len(sys.argv):
+            port = int(sys.argv[idx + 1])
+    if not headless and _server_running(port):
+        url = f"http://127.0.0.1:{port}/"
+        area = _work_area()
+        panel_w = min(430, max(385, area.width() // 4))
+        try:
+            open_web_panel(url, area, panel_w)
+            if mode in ("desktop", "web", "classroom", "online"):
+                open_practice(mode, area, area.x() + panel_w + 8)
+        except Exception as exc:
+            logging.warning("Could not open browser window automatically: %s", exc)
+        return 0
+    server, service, actual_port = start_server(port=port, mode=initial_mode, cfg=cfg, start_monitor=(initial_mode == "live"))
+    url = f"http://127.0.0.1:{actual_port}/"
+    print(f"ChessMind Web UI running at {url}", flush=True)
+    if not headless:
+        area = _work_area()
+        panel_w = min(430, max(385, area.width() // 4))
+        try:
+            open_web_panel(url, area, panel_w)
+            if mode in ("desktop", "web", "classroom", "online"):
+                open_practice(mode, area, area.x() + panel_w + 8)
+        except Exception as exc:
+            logging.warning("Could not open browser window automatically: %s", exc)
+    try:
+        while True:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        service.shutdown()
+        server.shutdown()
+    return 0
+
+
 def main():
-    logging.basicConfig(filename=DATA/'application.log',level=logging.WARNING,format='%(asctime)s %(message)s')
+    logging.basicConfig(filename=DATA / "application.log", level=logging.WARNING, format="%(asctime)s %(message)s")
     if "--check" in sys.argv:
         import cv2, mss, numpy, uiautomation
         engine = binary(settings())
@@ -24,39 +98,48 @@ def main():
         except FileNotFoundError as error:
             print(error)
         return 0
+
+    mode = next((item for item in ("local", "attach", "web", "desktop", "classroom", "online")
+                 if "--" + item in sys.argv), "online")
+    smoke = "--smoke" in sys.argv
+    if "--server" in sys.argv:
+        return _run_web(mode, headless=True)
+    if not smoke and "--qt" not in sys.argv:
+        return _run_web(mode, headless=False)
+
     qt = QApplication(sys.argv)
     qt.setApplicationName("ChessMind AI")
     qt.setWindowIcon(icon("n", True))
 
     def failure(kind, error, tb):
-        logging.error("".join(traceback.format_exception(kind,error,tb)))
-        if '--smoke' in sys.argv:
+        logging.error("".join(traceback.format_exception(kind, error, tb)))
+        if smoke:
             qt.exit(3)
             return
-        QMessageBox.critical(None,"ChessMind AI",f"{error}\nSee {DATA / 'application.log'}")
+        QMessageBox.critical(None, "ChessMind AI", f"{error}\nSee {DATA / 'application.log'}")
     sys.excepthook = failure
     cfg = settings()
-    smoke = "--smoke" in sys.argv
     if smoke:
         cfg.update(sound=False, voice=False, animations=False)
-    mode = next((item for item in ("local","attach","web","desktop","classroom","online")
-                 if "--"+item in sys.argv), "online")
-    controller = Controller(cfg,shortcuts=not smoke,launch="local" if smoke else mode)
+    controller = Controller(cfg, shortcuts=not smoke, launch="local" if smoke else mode)
     if smoke:
         def verify():
             if controller.current:
                 b = controller.game.board
                 assert all(line.pv[0] in b.legal_moves for line in controller.current)
-                (DATA/'smoke.txt').write_text(controller.panel.engine.text()+"\n"+controller.panel.instruction.text()+"\n"+controller.panel.info.text(),encoding='utf-8')
-                for window,name in [(controller.panel,"assistant"),(controller.practice,"practice")]:
-                    window.grab().save(str(DATA/(name+".png")))
+                (DATA / "smoke.txt").write_text(
+                    controller.panel.engine.text() + "\n" + controller.panel.instruction.text() + "\n" + controller.panel.info.text(),
+                    encoding="utf-8",
+                )
+                for window, name in [(controller.panel, "assistant"), (controller.practice, "practice")]:
+                    window.grab().save(str(DATA / (name + ".png")))
                 qt.quit()
             else:
-                QTimer.singleShot(150,verify)
-        QTimer.singleShot(150,verify)
-        QTimer.singleShot(30000,lambda: qt.exit(2))
+                QTimer.singleShot(150, verify)
+        QTimer.singleShot(150, verify)
+        QTimer.singleShot(30000, lambda: qt.exit(2))
     return qt.exec()
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     sys.exit(main())

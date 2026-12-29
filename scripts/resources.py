@@ -11,7 +11,8 @@ from PyQt6.QtWidgets import QApplication
 from ui.board import icon
 qt = QApplication([])
 Path('assets').mkdir(exist_ok=True)
-assert icon('n',True,128).pixmap(128,128).save("assets/chessmind.ico","ICO")
+assert icon('n',True,256).pixmap(256,256).save("assets/chessmind.ico","ICO")
+assert icon('n',True,256).pixmap(256,256).save("icon.ico","ICO")
 licenses = Path('licenses')
 licenses.mkdir(exist_ok=True)
 for dist in distributions():
