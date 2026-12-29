@@ -61,9 +61,21 @@ _INTERSTITIAL_RE = re.compile(r"(?:\d+:\d+(?:\.\d+)?|\d+(?:\.\d+)?s|[+-]\d+(?:\.
 
 
 def _clean_label(text):
-    cleaned = "".join(ch for ch in text.translate(FIGURINES) if not ("\ue000" <= ch <= "\uf8ff")).strip()
+    cleaned = "".join(ch for ch in text.translate(FIGURINES) if ch.isascii()).strip()
     if cleaned.lower() in PIECE_WORDS:
         return PIECE_WORDS[cleaned.lower()]
+    cleaned = re.sub(
+        r"\b(?:white|black)\s+(king|queen|rook|bishop|knight|pawn)\b",
+        lambda m: PIECE_WORDS[m.group(1).lower()],
+        cleaned,
+        flags=re.I,
+    )
+    cleaned = re.sub(
+        r"\b(king|queen|rook|bishop|knight)\s+([a-h1-8x+=#!?-]+)\b",
+        lambda m: PIECE_WORDS[m.group(1).lower()] + m.group(2),
+        cleaned,
+        flags=re.I,
+    )
     if re.fullmatch(r"[KQRBN]\s+\S+", cleaned):
         cleaned = re.sub(r"\s+", "", cleaned)
     return cleaned
@@ -226,27 +238,32 @@ def explorer_moves(link):
     return moves
 
 
-def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
-    if page_type(exe,url,title)!=kind:
+def _validate_page_controls(exe, url, title, rows, kind):
+    if page_type(exe, url, title) != kind:
         raise ValueError("Focus the matching Chess.com practice page.")
-    visible = {name.lower() for name,_,_,_,hidden,_ in rows if not hidden}
-    if visible & (ENDED-{"1-0","0-1","1/2-1/2","½-½"}) or (visible & ENDED and "resign" not in visible):
+    visible = {name.lower() for name, _, _, _, hidden, _ in rows if not hidden}
+    if visible & (ENDED - {"1-0", "0-1", "1/2-1/2", "½-½"}) or (visible & ENDED and "resign" not in visible):
         raise ValueError("Game finished. Choose Rematch or New Bot on Chess.com.")
-    if kind != "online" and (visible & {"rated","tournament"}):
+    if kind != "online" and (visible & {"rated", "tournament"}):
         raise ValueError("Unsupported game.")
-    if kind=="bot":
-        if not verified(exe,url,title,visible) or "play bots" not in visible:
+    if kind == "bot":
+        if not verified(exe, url, title, visible) or "play bots" not in visible:
             raise ValueError("Start a game in Play Bots. Waiting for active game controls.")
-        if not any(name.lower()=="resign" and typ==50000 and not hidden for name,_,_,typ,hidden,_ in rows):
+        if not any(name.lower() == "resign" and typ == 50000 and not hidden for name, _, _, typ, hidden, _ in rows):
             raise ValueError("Waiting for active bot controls.")
-    elif kind=="classroom":
-        if not {"analysis","participants"}<=visible or "resign" in visible:
+    elif kind == "classroom":
+        if not {"analysis", "participants"} <= visible or "resign" in visible:
             raise ValueError("Open a Classroom room and select Analysis.")
-    elif kind=="online":
-        if not any(name.lower() in ("resign","abort") and typ==50000 and not hidden for name,_,_,typ,hidden,_ in rows):
+    elif kind == "online":
+        if not any(name.lower() in ("resign", "abort") and typ == 50000 and not hidden for name, _, _, typ, hidden, _ in rows):
             raise ValueError("Start a game in Play Online. Waiting for active game controls.")
     else:
         raise ValueError("Unsupported Chess.com page type.")
+    return visible
+
+
+def position(exe,url,title,rows,kind,frame_fn=None,white=True,prev=None):
+    visible = _validate_page_controls(exe, url, title, rows, kind)
     explorer = next((explorer_moves(link) for name,_,_,_,_,link in rows if "explorer" in name.lower() and link),None)
     texts = []
     for name,_,_,typ,_,_ in rows:
@@ -353,7 +370,94 @@ def snapshot(hwnd,kind=None,white=True,prev=None):
         return cached_frame[0]
     detected = page_type(exe,url,title)
     target = kind or detected
-    return position(exe,url,title,rows,target,frame_fn,white,prev), detected
+    board = position(exe,url,title,rows,target,frame_fn,white,prev)
+    return board, detected
+
+
+def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None):
+    from core.access import browser_document, read_nodes
+    from core.vision import Uncertain, detect_orientation, transition_any
+    client, doc, exe, url, title = browser_document(hwnd)
+    if doc.CurrentIsOffscreen:
+        raise ValueError("Restore the Chess.com window.")
+    rows, board_rect = read_nodes(client, doc)
+    if (doc.CurrentIsOffscreen or win32gui.GetWindowText(hwnd) != title or
+            (doc.GetCurrentPropertyValue(30045) or doc.GetCurrentPropertyValue(30093)) != url):
+        raise ValueError("Practice page changed.")
+    detected = page_type(exe, url, title)
+    target = kind or detected
+    _validate_page_controls(exe, url, title, rows, target)
+    frame = _grab_board(board_rect)
+    def frame_fn():
+        return frame
+    effective_white = white
+    if recognizer is not None and (frame is None or frame.shape[:2] != recognizer.shape):
+        recognizer = None
+    if recognizer is None and frame is not None:
+        detected_white, new_rec = detect_orientation(frame)
+        if new_rec is not None:
+            recognizer = new_rec
+            effective_white = detected_white
+        else:
+            seed = None
+            try:
+                seed = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+            except ValueError:
+                pass
+            if seed is not None:
+                detected_white, new_rec = detect_orientation(frame, seed)
+                if new_rec is not None:
+                    recognizer = new_rec
+                    effective_white = detected_white
+                    return seed, detected, effective_white, recognizer
+                other_white = not effective_white
+                try:
+                    other_seed = position(exe, url, title, rows, target, frame_fn, other_white, prev)
+                    detected_white, new_rec = detect_orientation(frame, other_seed)
+                    if new_rec is not None:
+                        recognizer = new_rec
+                        effective_white = detected_white
+                        return other_seed, detected, effective_white, recognizer
+                except ValueError:
+                    pass
+    if recognizer is not None and frame is not None and prev is not None:
+        try:
+            observed = recognizer.read(frame)
+            if observed == chess.Board().piece_map() and len(prev.move_stack) > 0:
+                return chess.Board(), detected, effective_white, recognizer
+            if observed == prev.piece_map():
+                try:
+                    uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+                    if len(uia_board.move_stack) > len(prev.move_stack) and uia_board.piece_map() == observed:
+                        return uia_board, detected, effective_white, recognizer
+                except ValueError:
+                    pass
+                return prev, detected, effective_white, recognizer
+            try:
+                step = transition_any(prev, observed)
+                if step:
+                    board = prev.copy()
+                    for m in step:
+                        board.push(m)
+                    return board, detected, effective_white, recognizer
+            except Uncertain:
+                pass
+            try:
+                uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+                if uia_board.piece_map() == observed:
+                    return uia_board, detected, effective_white, recognizer
+            except ValueError:
+                pass
+            return prev, detected, effective_white, recognizer
+        except Uncertain:
+            return prev, detected, effective_white, recognizer
+    board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+    if recognizer is None and frame is not None:
+        detected_white, new_rec = detect_orientation(frame, board)
+        if new_rec is not None:
+            recognizer = new_rec
+            effective_white = detected_white
+    return board, detected, effective_white, recognizer
 
 
 class Monitor(QObject):
@@ -376,17 +480,26 @@ class Monitor(QObject):
     def run(self, version, stop, kind, white):
         import uiautomation as auto
         with auto.UIAutomationInitializerInThread():
-            stable = message = last_hwnd = prev_board = last_kind = None
+            stable = message = last_hwnd = prev_board = last_kind = recognizer = None
+            last_white = white
             misses = 0
             while not stop.is_set():
                 hwnd = _find_chess_window(last_hwnd)
+                if hwnd != last_hwnd:
+                    recognizer = None
+                    prev_board = None
                 try:
-                    board, detected = snapshot(hwnd,kind,white,prev_board if hwnd == last_hwnd else None)
+                    board, detected, effective_white, recognizer = _poll_snapshot(
+                        hwnd, kind, last_white, prev_board if hwnd == last_hwnd else None, recognizer
+                    )
                     if stop.is_set():
                         return
                     misses = 0
                     last_hwnd = hwnd
                     prev_board = board
+                    if effective_white != last_white:
+                        last_white = effective_white
+                        self.update.emit(version, "side", effective_white)
                     if detected != last_kind:
                         last_kind = detected
                         self.update.emit(version,"source",detected)
@@ -403,6 +516,7 @@ class Monitor(QObject):
                     note = str(exc) if isinstance(exc,ValueError) else "Waiting for the Chess.com window to finish loading."
                     if stable is None or misses >= 3:
                         stable = None
+                        recognizer = None
                         if note!=message:
                             message = note
                             self.update.emit(version,"error",note)

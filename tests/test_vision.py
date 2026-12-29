@@ -5,7 +5,7 @@ import pytest
 from PyQt6.QtGui import QImage
 
 from core.external import verified, page_type, notation, replay, explorer_moves, position
-from core.vision import Recognizer, transition, Uncertain
+from core.vision import Recognizer, transition, transition_any, detect_orientation, Uncertain
 from ui.board import Board, square_at
 
 
@@ -34,6 +34,7 @@ def test_supported_metadata():
     assert notation(["1.","e4","b6","2.","♘c3","♗","b7","3.","\ue001Nf3","e6","Share"])==["e4","b6","Nc3","Bb7","Nf3","e6"]
     assert notation(["1.","e4","e5","0.4s","2.","\ue002f3","0.2s","\ue002c6","0.8s","3.","\ue003c4","Richieclimber (614) vs. mmn017 (610)"])==["e4","e5","f3","c6","c4"]
     assert notation(["1.","e4","e5","2. ♘f3","Knight","c6","3.","♗ c4"])==["e4","e5","Nf3","Nc6","Bc4"]
+    assert notation(["1.","c4","e5","2.","White Knight c3","Knight f6"])==["c4","e5","Nc3","Nf6"]
     assert replay(["d4","Nf6","Nf3","d5"]).fullmove_number==3
     assert replay(["e4","d5","exd5","xd5"]).peek().uci()=="d8d5"
 
@@ -110,6 +111,8 @@ def test_controlled_capture(qt,white):
     b = chess.Board()
     widget = Board(mini=True)
     shot = render(widget,b,white,640)
+    detected_w, _ = detect_orientation(shot)
+    assert detected_w is white
     rec = Recognizer(shot,white)
     with pytest.raises(Uncertain):
         Recognizer(shot,not white)
@@ -120,6 +123,11 @@ def test_controlled_capture(qt,white):
         pieces = rec.read(frame)
         assert transition(b,pieces).uci()==uci
         b = moved
+    two_ply = b.copy()
+    two_ply.push_uci("b1c3")
+    two_ply.push_uci("b8c6")
+    two_frame = render(widget, two_ply, white, 640)
+    assert [m.uci() for m in transition_any(b, rec.read(two_frame))] == ["b1c3", "b8c6"]
     with pytest.raises(Uncertain):
         Recognizer(np.zeros_like(shot),white)
     with pytest.raises(Uncertain):

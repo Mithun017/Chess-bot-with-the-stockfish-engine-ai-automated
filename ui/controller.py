@@ -308,6 +308,19 @@ class Controller(QObject):
             if data in ("bot","classroom","online"):
                 self.source = data
             return
+        if event=="side":
+            if data in (True,False) and self.white != data:
+                self.white = data
+                self.game.color = data
+                self.practice.board.white = self.panel.mini.white = data
+                self.panel.side.blockSignals(True)
+                self.panel.side.setCurrentIndex(int(not data))
+                self.panel.side.blockSignals(False)
+                if self.verified:
+                    self.refresh()
+                else:
+                    self.reset()
+            return
         self.verified = False
         self.paused = True
         if event=="error":
