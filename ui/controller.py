@@ -5,6 +5,7 @@ from PyQt6.QtCore import Qt, QTimer, QObject
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
 from core import config
+from core.ai import Advisor
 from core.engine import Engine
 from core.coach import grade, describe, side, evaluation
 from core.game import Game, MODES, SELF, VERSUS, REVIEW, EDIT, BOT, read_pgn
@@ -34,6 +35,8 @@ class Controller(QObject):
         self.source = "bot"
         self.panel, self.practice = Panel(self), Practice(self)
         self.engine = Engine(cfg)
+        self.advisor = Advisor(cfg)
+        self.advisor.ready.connect(self.advice)
         self.engine.status.connect(self.panel.engine.setText)
         self.engine.error.connect(self.error)
         self.engine.result.connect(self.result)
@@ -47,7 +50,7 @@ class Controller(QObject):
         area = self.qt.primaryScreen().availableGeometry()
         h = min(860,area.height()-58)
         w = min(h-111,area.width()-425)
-        self.panel.resize(376,h)
+        self.panel.resize(376,min(560,h))
         self.panel.move(area.right()-399,area.y()+10)
         self.practice.resize(w,h)
         self.practice.move(max(area.x(),area.right()-w-427),area.y()+10)
@@ -96,7 +99,6 @@ class Controller(QObject):
         self.game, self.white = game, game.color
         self.panel.setWindowTitle("Stockfish  ·  Chess.com bridge" if game.mode==BOT else "ChessMind AI")
         self.panel.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, game.mode==BOT or self.cfg["top"])
-        self.panel.side.setCurrentIndex(int(not game.color))
         if not self.engine.engine:
             self.panel.engine.setText("Stockfish on standby" if game.mode==BOT else "Starting Stockfish…")
         self.alerts.last = None
@@ -106,11 +108,11 @@ class Controller(QObject):
 
     def reset(self):
         self.engine.cancel()
+        self.advisor.cancel()
         self.current = []
         self.alerts.silence()
         self.panel.reset(self.game,self.white,self.paused)
         if self.game.mode==BOT:
-            self.panel.pause.setText("Pause" if self.watching else "Connect")
             source_label = {"classroom":"Classroom","online":"Play Online"}.get(self.source,"Play Bots")
             self.panel.session.setText(source_label+"   ·   Playing "+side(self.white))
         if self.verified:
@@ -134,8 +136,8 @@ class Controller(QObject):
             p.state(title)
             if g.mode == BOT:
                 p.state("Waiting for Chess.com")
-                p.instruction.setText("Choose your side and focus the Chess.com game." if self.watching else "Choose your side and select Connect.")
-                p.why.setText("Use Classroom to share a practice board with your other device.")
+                p.instruction.setText("Open Chess.com in Chrome or Edge.")
+                p.why.setText("Keep the game board visible to sync automatically.")
         elif g.opponent:
             title = "Stockfish is thinking…" if g.mode==VERSUS else "Waiting for "+side(b.turn)
             p.state(title,"blue")
@@ -145,7 +147,7 @@ class Controller(QObject):
             title = side(b.turn)+" to move"
             p.state("King in check  ·  Analyzing…" if b.is_check() else "Analyzing position…","red" if b.is_check() else "yellow")
             mode = "Fast" if initial and not b.move_stack and b.fen()==chess.STARTING_FEN and self.cfg["mode"]=="Balanced" else self.cfg["mode"]
-            self.engine.submit(b,mode)
+            self.engine.submit(b,mode,compare=False)
         self.practice.refresh(g,self.white,not (g.result or g.opponent or g.mode in (REVIEW,BOT)),title)
 
     def result(self, token, lines, duration):
@@ -166,10 +168,19 @@ class Controller(QObject):
             self.cached = lines
         key = (len(g.board.move_stack),g.board.fen())
         sentence = self.panel.present(g,self.white,lines,duration,self.cfg['animations'] and key!=self.alerts.last)
+        if not g.opponent:
+            self.advisor.submit(token,g.board,lines[0])
         try:
             self.alerts.notify(key,sentence,self.cfg)
         except RuntimeError as error:
             self.panel.info.setText(str(error))
+
+    def advice(self, token, text):
+        if token!=self.engine.generation or self.paused or self.closed or self.game.result or not self.current:
+            return
+        if self.game.mode==BOT and not self.fresh():
+            return
+        self.panel.why.setText(text)
 
     def compared(self,token,normal,bad):
         if token!=self.engine.generation or self.closed or self.paused or not self.current:
@@ -269,7 +280,6 @@ class Controller(QObject):
         if self.game.mode == BOT:
             self.watching = True
             self.monitor.start(None, self.white)
-            self.panel.pause.setText("Pause")
             self.panel.state("Checking Chess.com…","yellow")
             self.panel.instruction.setText("Focus the game window. Moves sync automatically.")
             return
@@ -313,9 +323,6 @@ class Controller(QObject):
                 self.white = data
                 self.game.color = data
                 self.practice.board.white = self.panel.mini.white = data
-                self.panel.side.blockSignals(True)
-                self.panel.side.setCurrentIndex(int(not data))
-                self.panel.side.blockSignals(False)
                 if self.verified:
                     self.refresh()
                 else:
@@ -427,5 +434,6 @@ class Controller(QObject):
         self.qt.removeNativeEventFilter(self.hotkeys)
         self.hotkeys.clear()
         self.alerts.silence()
+        self.advisor.shutdown()
         self.engine.shutdown()
         self.db.db.close()

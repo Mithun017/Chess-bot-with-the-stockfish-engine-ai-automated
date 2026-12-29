@@ -1,4 +1,5 @@
 """Read only verified practice documents. Rebuild every position from legal history."""
+import logging
 import re
 import threading
 import time
@@ -141,6 +142,8 @@ def notation(labels):
                 )
             ):
                 continue
+            if i > 0 and re.fullmatch(r"\d+\.", cleaned[i - 1]):
+                logging.warning("notation stopped at %r in %r", text, cleaned[max(0, i - 3):i + 4])
             # Stop at trailing UI labels after the move list.
             break
         else:
@@ -355,7 +358,7 @@ def _find_chess_window(last_hwnd=None):
 
 
 def snapshot(hwnd,kind=None,white=True,prev=None):
-    from core.access import browser_document, read_nodes
+    from core.access import browser_document, clear_board_cache, read_nodes
     client,doc,exe,url,title = browser_document(hwnd)
     if doc.CurrentIsOffscreen:
         raise ValueError("Restore the Chess.com window.")
@@ -374,9 +377,9 @@ def snapshot(hwnd,kind=None,white=True,prev=None):
     return board, detected
 
 
-def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None):
-    from core.access import browser_document, read_nodes
-    from core.vision import Uncertain, detect_orientation, transition_any
+def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, tracker=None):
+    from core.access import browser_document, clear_board_cache, read_nodes
+    from core.vision import FrameTracker, Uncertain, detect_orientation, transition_any
     client, doc, exe, url, title = browser_document(hwnd)
     if doc.CurrentIsOffscreen:
         raise ValueError("Restore the Chess.com window.")
@@ -391,10 +394,14 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None):
     def frame_fn():
         return frame
     effective_white = white
+
     if recognizer is not None and (frame is None or frame.shape[:2] != recognizer.shape):
         recognizer = None
-    if recognizer is None and frame is not None:
-        detected_white, new_rec = detect_orientation(frame)
+    if tracker is not None and (frame is None or frame.shape[:2] != tracker.shape):
+        tracker = None
+
+    if tracker is None and recognizer is None and frame is not None:
+        detected_white, new_rec = detect_orientation(frame, strict_only=True)
         if new_rec is not None:
             recognizer = new_rec
             effective_white = detected_white
@@ -406,58 +413,104 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None):
                 pass
             if seed is not None:
                 detected_white, new_rec = detect_orientation(frame, seed)
-                if new_rec is not None:
-                    recognizer = new_rec
-                    effective_white = detected_white
-                    return seed, detected, effective_white, recognizer
+                if detected_white is not None:
+                    if detected_white != effective_white:
+                        effective_white = detected_white
+                        try:
+                            seed = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+                        except ValueError:
+                            pass
+                    if new_rec is not None:
+                        recognizer = new_rec
+                    tracker = FrameTracker(frame, effective_white, seed)
+                    return seed, detected, effective_white, recognizer, tracker
                 other_white = not effective_white
                 try:
                     other_seed = position(exe, url, title, rows, target, frame_fn, other_white, prev)
                     detected_white, new_rec = detect_orientation(frame, other_seed)
-                    if new_rec is not None:
-                        recognizer = new_rec
+                    if detected_white is not None:
                         effective_white = detected_white
-                        return other_seed, detected, effective_white, recognizer
+                        if new_rec is not None:
+                            recognizer = new_rec
+                        tracker = FrameTracker(frame, effective_white, other_seed)
+                        return other_seed, detected, effective_white, recognizer, tracker
                 except ValueError:
                     pass
+
     if recognizer is not None and frame is not None and prev is not None:
         try:
             observed = recognizer.read(frame)
             if observed == chess.Board().piece_map() and len(prev.move_stack) > 0:
-                return chess.Board(), detected, effective_white, recognizer
+                fresh = chess.Board()
+                if tracker is not None:
+                    tracker.sync(frame, effective_white, fresh)
+                return fresh, detected, effective_white, recognizer, tracker
             if observed == prev.piece_map():
                 try:
                     uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
                     if len(uia_board.move_stack) > len(prev.move_stack) and uia_board.piece_map() == observed:
-                        return uia_board, detected, effective_white, recognizer
+                        if tracker is not None:
+                            tracker.sync(frame, effective_white, uia_board)
+                        return uia_board, detected, effective_white, recognizer, tracker
                 except ValueError:
                     pass
-                return prev, detected, effective_white, recognizer
+                return prev, detected, effective_white, recognizer, tracker
             try:
                 step = transition_any(prev, observed)
                 if step:
                     board = prev.copy()
                     for m in step:
                         board.push(m)
-                    return board, detected, effective_white, recognizer
+                    if tracker is not None:
+                        tracker.sync(frame, effective_white, board)
+                    return board, detected, effective_white, recognizer, tracker
             except Uncertain:
                 pass
-            try:
-                uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-                if uia_board.piece_map() == observed:
-                    return uia_board, detected, effective_white, recognizer
-            except ValueError:
-                pass
-            return prev, detected, effective_white, recognizer
         except Uncertain:
-            return prev, detected, effective_white, recognizer
+            pass
+
+    if tracker is not None and frame is not None and prev is not None:
+        if tracker.white != effective_white:
+            tracker.sync(frame, effective_white, prev)
+        try:
+            step = tracker.step(frame)
+            if step:
+                return tracker.board.copy(), detected, effective_white, recognizer, tracker
+        except Uncertain:
+            clear_board_cache()
+            tracker = None
+        # Check if UIA moved ahead (e.g. brand-new game reset or multi-move jump).
+        try:
+            uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
+            n_uia, n_prev = len(uia_board.move_stack), len(prev.move_stack)
+            if n_uia > n_prev or (n_uia < n_prev and n_uia <= 1):
+                if n_uia <= 1 and n_prev > n_uia:
+                    recognizer = None
+                detected_white, new_rec = detect_orientation(frame, uia_board)
+                if detected_white is not None:
+                    effective_white = detected_white
+                if new_rec is not None:
+                    recognizer = new_rec
+                if tracker is not None:
+                    tracker.sync(frame, effective_white, uia_board)
+                return uia_board, detected, effective_white, recognizer, tracker
+        except ValueError:
+            pass
+        return prev, detected, effective_white, recognizer, tracker
+
     board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
-    if recognizer is None and frame is not None:
+    if frame is not None:
         detected_white, new_rec = detect_orientation(frame, board)
+        if detected_white is not None:
+            effective_white = detected_white
         if new_rec is not None:
             recognizer = new_rec
-            effective_white = detected_white
-    return board, detected, effective_white, recognizer
+        if tracker is None:
+            try:
+                tracker = FrameTracker(frame, effective_white, board)
+            except Uncertain:
+                pass
+    return board, detected, effective_white, recognizer, tracker
 
 
 class Monitor(QObject):
@@ -480,17 +533,18 @@ class Monitor(QObject):
     def run(self, version, stop, kind, white):
         import uiautomation as auto
         with auto.UIAutomationInitializerInThread():
-            stable = message = last_hwnd = prev_board = last_kind = recognizer = None
+            stable = message = last_hwnd = prev_board = last_kind = recognizer = tracker = None
             last_white = white
             misses = 0
             while not stop.is_set():
                 hwnd = _find_chess_window(last_hwnd)
                 if hwnd != last_hwnd:
                     recognizer = None
+                    tracker = None
                     prev_board = None
                 try:
-                    board, detected, effective_white, recognizer = _poll_snapshot(
-                        hwnd, kind, last_white, prev_board if hwnd == last_hwnd else None, recognizer
+                    board, detected, effective_white, recognizer, tracker = _poll_snapshot(
+                        hwnd, kind, last_white, prev_board if hwnd == last_hwnd else None, recognizer, tracker
                     )
                     if stop.is_set():
                         return
@@ -510,13 +564,14 @@ class Monitor(QObject):
                         self.update.emit(version,"stable",(board,hwnd,time.monotonic()))
                     else:
                         self.update.emit(version,"heartbeat",time.monotonic())
-                    delay = .025
+                    delay = .05
                 except Exception as exc:
                     misses += 1
                     note = str(exc) if isinstance(exc,ValueError) else "Waiting for the Chess.com window to finish loading."
                     if stable is None or misses >= 3:
                         stable = None
                         recognizer = None
+                        tracker = None
                         if note!=message:
                             message = note
                             self.update.emit(version,"error",note)

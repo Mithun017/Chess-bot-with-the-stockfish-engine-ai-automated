@@ -39,7 +39,7 @@ def test_attach_opens_only_the_paused_bridge(qt, tmp_path):
         assert app.game.mode == BOT and app.paused
         assert app.panel.isVisible() and not app.practice.isVisible()
         assert not app.current and app.engine.engine is None
-        app.panel.side.setCurrentIndex(1)
+        app.select_side(1)
         assert not app.white and not app.game.color
         assert app.paused and not app.verified and not app.current
         app.local()

@@ -118,7 +118,38 @@ def transition_any(board, observed):
     return matches[0]
 
 
-def detect_orientation(frame, board=None):
+def _orientation_by_luminance(frame, board=None):
+    start = board if board is not None else chess.Board()
+    scores = {}
+    for white in (True, False):
+        try:
+            tiles = grid(frame, white)
+        except Uncertain:
+            return None
+        white_lum, black_lum = [], []
+        for sq, tile in tiles.items():
+            piece = start.piece_at(sq)
+            if piece is None:
+                continue
+            area_px = float(tile[:, :, 0].sum())
+            if area_px < 30:
+                continue
+            lum = float(tile[:, :, 1].sum() / area_px)
+            if piece.color == chess.WHITE:
+                white_lum.append(lum)
+            else:
+                black_lum.append(lum)
+        if not white_lum or not black_lum:
+            return None
+        scores[white] = float(np.mean(white_lum) - np.mean(black_lum))
+    if scores[True] > 0.08 and scores[False] < -0.08:
+        return True
+    if scores[False] > 0.08 and scores[True] < -0.08:
+        return False
+    return None
+
+
+def detect_orientation(frame, board=None, strict_only=False):
     results = []
     for white in (True, False):
         try:
@@ -127,4 +158,144 @@ def detect_orientation(frame, board=None):
             pass
     if len(results) == 1:
         return results[0]
+    if not strict_only:
+        detected = _orientation_by_luminance(frame, board)
+        if detected is not None:
+            return detected, None
     return None, None
+
+
+def _square_patches(frame, white):
+    h, w = frame.shape[:2]
+    if min(h, w) < 240 or abs(h - w) > 16:
+        raise Uncertain("Board bounds are not square.")
+    board = cv2.resize(frame[:, :, :3], (384, 384), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(board, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    norms, energies = {}, {}
+    for r in range(8):
+        for c in range(8):
+            sq = chess.square(c, 7 - r) if white else chess.square(7 - c, r)
+            patch = gray[48 * r + 7:48 * r + 41, 48 * c + 7:48 * c + 41]
+            norms[sq] = patch - patch.mean()
+            energies[sq] = float(cv2.Laplacian(patch, cv2.CV_32F).var())
+    return norms, energies
+
+
+def _move_squares(board, move):
+    sq = {move.from_square, move.to_square}
+    if board.is_en_passant(move):
+        sq.add(chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square)))
+    elif board.is_castling(move):
+        rank = chess.square_rank(move.from_square)
+        if chess.square_file(move.to_square) > chess.square_file(move.from_square):
+            sq.update((chess.square(7, rank), chess.square(5, rank)))
+        else:
+            sq.update((chess.square(0, rank), chess.square(3, rank)))
+    return sq
+
+
+class FrameTracker:
+    """Track legal moves between settled board frames across any theme or highlights."""
+
+    def __init__(self, frame, white, board):
+        self.white = white
+        self.shape = frame.shape[:2]
+        self.board = board.copy()
+        self._norms, self._energy = _square_patches(frame, white)
+        self._pending = None
+        self._dirty = 0
+
+    def sync(self, frame, white, board):
+        self.white = white
+        self.shape = frame.shape[:2]
+        self.board = board.copy()
+        self._norms, self._energy = _square_patches(frame, white)
+        self._pending = None
+        self._dirty = 0
+
+    def _match_moves(self, diffs, curr_energy, thresh):
+        hot = {sq for sq, d in diffs.items() if d > thresh}
+        if not hot:
+            return []
+        if len(hot) < 2 or len(hot) > 6:
+            return None
+
+        def valid_move_pair(board, move):
+            if curr_energy[move.from_square] >= self._energy[move.from_square] * 0.82:
+                return False
+            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= self._energy[move.to_square] * 1.15:
+                return False
+            return True
+
+        candidates = []
+        for move in self.board.legal_moves:
+            touched = _move_squares(self.board, move)
+            if not touched <= hot:
+                continue
+            max_un = max((diffs[sq] for sq in chess.SQUARES if sq not in touched), default=0.0)
+            min_t = min(diffs[sq] for sq in touched)
+            if min_t > max(thresh, max_un * 1.25 + 2.0) and valid_move_pair(self.board, move):
+                candidates.append((min_t - max_un, [move]))
+        if len(candidates) == 1:
+            return candidates[0][1]
+        if len(candidates) > 1:
+            return None
+
+        if len(hot) >= 3:
+            two_ply = {}
+            temp = self.board.copy(stack=False)
+            for m1 in self.board.legal_moves:
+                t1 = _move_squares(temp, m1)
+                if not (t1 & hot):
+                    continue
+                temp.push(m1)
+                for m2 in temp.legal_moves:
+                    touched = t1 | _move_squares(temp, m2)
+                    if not touched <= hot:
+                        continue
+                    max_un = max((diffs[sq] for sq in chess.SQUARES if sq not in touched), default=0.0)
+                    min_t = min(diffs[sq] for sq in touched)
+                    if min_t > max(thresh, max_un * 1.25 + 2.0):
+                        temp.push(m2)
+                        key = temp.board_fen()
+                        if key not in two_ply:
+                            two_ply[key] = [m1, m2]
+                        temp.pop()
+                temp.pop()
+            if len(two_ply) == 1:
+                return next(iter(two_ply.values()))
+        return None
+
+    def step(self, frame):
+        if frame.shape[:2] != self.shape:
+            raise Uncertain("Board size changed.")
+        curr_norms, curr_energy = _square_patches(frame, self.white)
+        diffs = {sq: float(np.mean(np.abs(curr_norms[sq] - self._norms[sq]))) for sq in chess.SQUARES}
+        sorted_diffs = sorted(diffs.values())
+        if sorted_diffs[32] > 10.0:
+            self._pending = None
+            self._dirty += 1
+            if self._dirty >= 3:
+                raise Uncertain("Board shifted; re-acquiring board.")
+            return None
+        self._dirty = 0
+        bg_noise = float(np.percentile(sorted_diffs[:56], 80))
+        thresh = max(8.5, bg_noise * 3.0 + 4.0)
+        matched = self._match_moves(diffs, curr_energy, thresh)
+        if matched == []:
+            self._pending = None
+            if sorted_diffs[-1] < 4.5:
+                self._norms, self._energy = curr_norms, curr_energy
+            return []
+        if not matched:
+            self._pending = None
+            return None
+        sig = tuple(matched)
+        if self._pending == sig:
+            for m in matched:
+                self.board.push(m)
+            self._norms, self._energy = curr_norms, curr_energy
+            self._pending = None
+            return matched
+        self._pending = sig
+        return None

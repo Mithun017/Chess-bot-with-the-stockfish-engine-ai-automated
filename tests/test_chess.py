@@ -98,3 +98,32 @@ def test_real_engine_and_history(tmp_path):
         db.db.close()
     finally:
         engine.quit()
+
+
+def test_ai_advisor_payload(monkeypatch):
+    import io, json
+    from core.ai import request_advice
+    from core.engine import Line
+
+    captured = {}
+    class FakeResp(io.BytesIO):
+        def __enter__(self): return self
+        def __exit__(self, *a): pass
+
+    def fake_open(req, timeout=8.0):
+        captured["url"] = req.full_url
+        captured["auth"] = req.get_header("Authorization")
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        return FakeResp(json.dumps({"choices": [{"message": {"content": "Controls the center and develops a knight."}}]}).encode())
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_open)
+    b = chess.Board()
+    b.push_san("e4")
+    b.push_san("c5")
+    line = Line((b.parse_san("Nf3"),), 32, None, 15)
+    reply = request_advice(b, line, {"nvidia_api_key": "nvapi-test", "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b"})
+    assert reply == "Controls the center and develops a knight."
+    assert "integrate.api.nvidia.com" in captured["url"]
+    assert captured["auth"] == "Bearer nvapi-test"
+    assert captured["body"]["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
+    assert "Nf3" in captured["body"]["messages"][1]["content"]

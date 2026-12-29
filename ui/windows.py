@@ -1,6 +1,6 @@
 import chess
 from PyQt6.QtCore import Qt, QPropertyAnimation
-from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QProgressBar, QComboBox,
+from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QProgressBar,
                               QGraphicsOpacityEffect, QApplication)
 
 from core.coach import describe, evaluation, side, insight, position
@@ -75,20 +75,16 @@ class Panel(Window):
     def __init__(self, app):
         super().__init__()
         self.setWindowTitle("ChessMind AI")
-        self.setMinimumSize(355,520)
+        self.setMinimumSize(355,400)
         v = QVBoxLayout(self)
         v.setSpacing(10)
         v.setContentsMargins(14,13,14,12)
         mark = label()
         mark.setPixmap(icon('n',True).pixmap(34,34))
         self.brand = label("ChessMind AI","brand")
-        row(v, mark, self.brand,None,button("Session",app.new))
+        row(v, mark, self.brand, None)
         self.engine = label("Starting Stockfish…","green")
-        self.profile = QComboBox()
-        self.profile.addItems(["Fast","Balanced","Deep"])
-        self.profile.setCurrentText(app.cfg["mode"])
-        self.profile.currentTextChanged.connect(app.profile)
-        row(v,self.engine,None,self.profile)
+        v.addWidget(self.engine)
         self.status = label("","title",True)
         v.addWidget(self.status)
         area = scroll(v)
@@ -117,12 +113,6 @@ class Panel(Window):
         self.best.addWidget(self.instruction)
         self.why = label("","quiet",True)
         self.best.addWidget(self.why)
-        self.alts = card(area)
-        self.lines_button = button("Lines",app.lines)
-        row(self.alts,label("COMPARE MOVES","kicker"),None,self.lines_button)
-        self.alt = [label("","",True) for _ in range(2)]
-        for w in self.alt:
-            self.alts.addWidget(w)
         last = card(area)
         self.last_title = label("LAST MOVE","kicker")
         self.last = label("","",True)
@@ -130,24 +120,9 @@ class Panel(Window):
         last.addWidget(self.last)
         self.grade = label("","quiet",True)
         last.addWidget(self.grade)
-        self.bridge = card(area)
-        self.side = QComboBox()
-        self.side.addItems(["White","Black"])
-        self.side.currentIndexChanged.connect(app.select_side)
-        row(self.bridge,label("YOUR SIDE","kicker"),None,self.side)
-        self.calibrate = button("Sync moves",app.calibrate,True)
-        self.bridge.addWidget(self.calibrate)
-        row(self.bridge,button("Classroom  ·  Two devices",lambda: app.open_chess("classroom")),
-            button("Play Online",lambda: app.open_chess("online")))
-        row(self.bridge,button("Desktop web app",lambda: app.open_chess("desktop")),
-            button("Browser",lambda: app.open_chess("web")))
-        self.local = button("Switch to local practice",app.local)
-        area.addWidget(self.local)
         area.addStretch()
         self.info = label("","quiet",True)
         v.addWidget(self.info)
-        self.pause = button("Pause",app.toggle)
-        row(v,self.pause,button("Reanalyze",app.reanalyze),button("Settings",app.settings))
         self.effect = QGraphicsOpacityEffect(self.san)
         self.effect.setOpacity(1)
         self.san.setGraphicsEffect(self.effect)
@@ -167,7 +142,6 @@ class Panel(Window):
 
     def reset(self, game, white, paused):
         b = game.board
-        self.pause.setText("Resume" if paused else "Pause")
         self.session.setText(f"{MODES[game.mode]}   /   {side(game.pov)} perspective   /   Move {b.fullmove_number}")
         self.mini.display(b,white)
         self.san.setText("—")
@@ -177,15 +151,10 @@ class Panel(Window):
         self.bar.hide()
         self.instruction.clear()
         self.why.clear()
-        self.alts.parentWidget().hide()
-        self.lines_button.setVisible(game.mode != BOT)
         self.info.clear()
         self.grade.hide()
         self.last_title.setText("LAST MOVE")
         self.brand.setText("Stockfish bridge" if game.mode==BOT else "ChessMind AI")
-        self.bridge.parentWidget().setVisible(game.mode==BOT and paused)
-        self.local.setVisible(game.mode == BOT and paused)
-        self.calibrate.setText("Sync moves")
         if b.move_stack:
             temp = b.copy()
             m = temp.pop()
@@ -221,9 +190,6 @@ class Panel(Window):
         tag,why = insight(b,best.pv)
         self.why.setText(why)
         self.info.setText(f"Depth {best.depth}   ·   {duration:.2f} s   ·   {position(cp)}")
-        self.alts.parentWidget().show()
-        self.alt[0].setText("Normal   ·   Comparing moves…")
-        self.alt[1].setText("Blunder   ·   Checking possible mistakes…")
         if mate:
             self.state(evaluation(cp,mate) + ("  ·  In check" if b.is_check() else ""), "purple")
         elif b.is_check():
@@ -237,18 +203,4 @@ class Panel(Window):
         return sentence
 
     def compare(self,game,normal,bad):
-        b = game.board
-        sign = 1 if game.pov==b.turn else -1
-        for w,line,title in zip(self.alt,(normal,bad),("Normal","Avoid · Blunder")):
-            if line is None:
-                w.setText("Normal   ·   No close alternative found" if w is self.alt[0]
-                          else "Blunder   ·   None confirmed in this search")
-                continue
-            m = line.pv[0]
-            score = evaluation(line.cp*sign,None if line.mate is None else line.mate*sign)
-            sentence = describe(b,m) if line is normal else "Avoid: " + describe(b,m)
-            if line is bad and len(line.pv)>1:
-                reply = b.copy()
-                reply.push(m)
-                sentence += " Opponent reply: " + describe(reply,line.pv[1],past=True)
-            w.setText(f"{title}    ·    {b.san(m)}    ·    {score}\n{sentence}")
+        pass

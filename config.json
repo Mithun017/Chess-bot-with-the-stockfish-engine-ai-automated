@@ -10,5 +10,7 @@
   "light": false,
   "top": false,
   "opacity": 100,
-  "keys": [6, 7, 8, 9, 10, 11]
+  "keys": [6, 7, 8, 9, 10, 11],
+  "nvidia_model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+  "nvidia_api_key": ""
 }

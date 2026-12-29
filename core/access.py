@@ -11,6 +11,10 @@ _ROW_TYPES = (50000, 50020, 50005, 50018, 50002, 50013, 50007, 50029)
 _BOARD_TYPES = (50026, 50025, 50033, 50006)
 
 
+def clear_board_cache():
+    _BOARD_CACHE.clear()
+
+
 def _or_types(client, types):
     conds = [client.CreatePropertyCondition(30003, t) for t in types]
     return reduce(client.CreateOrCondition, conds)

@@ -5,7 +5,7 @@ import pytest
 from PyQt6.QtGui import QImage
 
 from core.external import verified, page_type, notation, replay, explorer_moves, position
-from core.vision import Recognizer, transition, transition_any, detect_orientation, Uncertain
+from core.vision import Recognizer, FrameTracker, transition, transition_any, detect_orientation, Uncertain
 from ui.board import Board, square_at
 
 
@@ -113,6 +113,11 @@ def test_controlled_capture(qt,white):
     shot = render(widget,b,white,640)
     detected_w, _ = detect_orientation(shot)
     assert detected_w is white
+    # Textured background that defeats strict template area check still detects orientation.
+    noisy = shot.copy()
+    noisy[::4, ::4] = 220
+    detected_noisy, _ = detect_orientation(noisy, b)
+    assert detected_noisy is white
     rec = Recognizer(shot,white)
     with pytest.raises(Uncertain):
         Recognizer(shot,not white)
@@ -128,6 +133,19 @@ def test_controlled_capture(qt,white):
     two_ply.push_uci("b8c6")
     two_frame = render(widget, two_ply, white, 640)
     assert [m.uci() for m in transition_any(b, rec.read(two_frame))] == ["b1c3", "b8c6"]
+    # FrameTracker tracks moves (including knight jumps) even on noisy/textured boards.
+    def add_noise(img):
+        out = img.copy()
+        out[::4, ::4] = 220
+        return out
+    tb = chess.Board()
+    for san in ["e4", "c5"]:
+        tb.push_san(san)
+    tracker = FrameTracker(add_noise(render(widget, tb, white, 640)), white, tb)
+    tb.push_san("Nf3")
+    f_nf3 = add_noise(render(widget, tb, white, 640))
+    assert tracker.step(f_nf3) is None  # first frame stages candidate
+    assert [m.uci() for m in tracker.step(f_nf3)] == ["g1f3"]  # second frame confirms
     with pytest.raises(Uncertain):
         Recognizer(np.zeros_like(shot),white)
     with pytest.raises(Uncertain):
