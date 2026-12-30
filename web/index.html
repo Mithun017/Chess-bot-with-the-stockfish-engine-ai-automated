@@ -46,15 +46,16 @@
     .shell {
       width: 100%;
       max-width: 446px;
-      min-height: 100vh;
+      height: 100vh;
+      overflow: hidden;
       margin: 0 auto;
       background: var(--panel);
       border-left: 1px solid var(--border);
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      padding: 9px 11px;
-      gap: 7px;
+      padding: 8px 10px;
+      gap: 6px;
     }
 
     .header {
@@ -62,6 +63,12 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      cursor: grab;
+      user-select: none;
+    }
+
+    .header.dragging {
+      cursor: grabbing;
     }
 
     .brand-wrap {
@@ -201,15 +208,31 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 2px 2px;
+      height: 22px;
+      padding: 0 2px;
+      flex-shrink: 0;
     }
 
     .status-pill {
       display: flex;
       align-items: center;
       gap: 7px;
-      font-size: 15px;
+      font-size: 13.5px;
       font-weight: 650;
+      min-width: 0;
+      flex: 1;
+    }
+
+    #status-text {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    #session-meta {
+      white-space: nowrap;
+      flex-shrink: 0;
+      font-size: 11.5px;
     }
 
     .dot {
@@ -251,8 +274,8 @@
 
     .board-wrap {
       position: relative;
-      width: 164px;
-      height: 164px;
+      width: 148px;
+      height: 148px;
       flex-shrink: 0;
       border: 1px solid var(--border);
       border-radius: 4px;
@@ -468,28 +491,44 @@
     }
 
     .instruction {
-      font-size: 14.5px;
+      font-size: 14px;
       font-weight: 650;
+      line-height: 1.32;
+      height: 37px;
+      overflow: hidden;
     }
 
     .reason {
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--muted);
+      line-height: 1.3;
+      height: 33px;
+      overflow: hidden;
     }
 
     .ai-box {
       background: rgba(115, 214, 255, 0.06);
       border: 1px solid rgba(115, 214, 255, 0.22);
       border-radius: 7px;
-      padding: 8px 10px;
+      padding: 6px 9px;
       display: flex;
       flex-direction: column;
       gap: 3px;
     }
 
     .ai-text {
-      font-size: 13px;
+      font-size: 12.5px;
       color: #dbeaf0;
+      line-height: 1.36;
+      height: 54px;
+      overflow-y: auto;
+    }
+
+    #last-text {
+      font-size: 13px;
+      line-height: 1.32;
+      height: 35px;
+      overflow: hidden;
     }
 
     .odds-headline {
@@ -945,6 +984,54 @@
       document.getElementById("btn-min").addEventListener("click", () => {
         fetch("/api/minimize", { method: "POST", body: "{}" }).catch(() => {});
       });
+      const headerEl = document.querySelector(".header");
+      let dragState = null;
+      let moveInFlight = false;
+      let pendingDx = 0;
+      let pendingDy = 0;
+      async function flushDrag() {
+        if (moveInFlight || (!pendingDx && !pendingDy)) return;
+        const dx = pendingDx, dy = pendingDy;
+        pendingDx = 0;
+        pendingDy = 0;
+        moveInFlight = true;
+        try {
+          await fetch("/api/move_window", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dx, dy }),
+          });
+        } catch (_) {
+        } finally {
+          moveInFlight = false;
+          if (pendingDx || pendingDy) flushDrag();
+        }
+      }
+      headerEl.addEventListener("pointerdown", (e) => {
+        if (e.button !== 0 || e.target.closest("button")) return;
+        dragState = { lastX: e.screenX, lastY: e.screenY, id: e.pointerId };
+        headerEl.classList.add("dragging");
+        headerEl.setPointerCapture(e.pointerId);
+      });
+      headerEl.addEventListener("pointermove", (e) => {
+        if (!dragState) return;
+        const dx = e.screenX - dragState.lastX;
+        const dy = e.screenY - dragState.lastY;
+        if (dx || dy) {
+          dragState.lastX = e.screenX;
+          dragState.lastY = e.screenY;
+          pendingDx += dx;
+          pendingDy += dy;
+          flushDrag();
+        }
+      });
+      const endDrag = () => {
+        if (!dragState) return;
+        dragState = null;
+        headerEl.classList.remove("dragging");
+      };
+      headerEl.addEventListener("pointerup", endDrag);
+      headerEl.addEventListener("pointercancel", endDrag);
       document.getElementById("btn-close").addEventListener("click", async () => {
         try { await fetch("/api/quit", { method: "POST", body: "{}" }); } catch (_) {}
         window.close();

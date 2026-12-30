@@ -670,6 +670,30 @@ def _make_handler(service: ChessBridgeService):
                     except Exception:
                         pass
                     self._send_json({"ok": True})
+                elif path == "/api/move_window":
+                    dx = float(body.get("dx", 0))
+                    dy = float(body.get("dy", 0))
+                    if dx or dy:
+                        try:
+                            import ctypes, win32con, win32gui
+                            ctypes.windll.user32.SetProcessDPIAware()
+                            moved_done = [False]
+                            def _mv(h, _):
+                                if not moved_done[0] and win32gui.IsWindowVisible(h) and "chessmind ai" in (win32gui.GetWindowText(h) or "").lower():
+                                    l, t, _, _ = win32gui.GetWindowRect(h)
+                                    scale = launcher._dpi_scale(h)
+                                    nx = l + round(dx * scale)
+                                    ny = t + round(dy * scale)
+                                    win32gui.SetWindowPos(
+                                        h, 0, nx, ny, 0, 0,
+                                        win32con.SWP_NOSIZE | win32con.SWP_NOZORDER | win32con.SWP_NOACTIVATE,
+                                    )
+                                    moved_done[0] = True
+                                return True
+                            win32gui.EnumWindows(_mv, None)
+                        except Exception:
+                            pass
+                    self._send_json({"ok": True})
                 elif path == "/api/quit":
                     srv = self.server
                     self._send_json({"ok": True})

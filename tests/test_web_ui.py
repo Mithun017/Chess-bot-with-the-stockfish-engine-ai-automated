@@ -73,6 +73,7 @@ def test_web_ui_server_pipeline(tmp_path):
 
         undone = _post(f"{base}/api/reset", {})
         assert undone["move_number"] == 1
+        assert _post(f"{base}/api/move_window", {"dx": 0, "dy": 0}).get("ok") is True
         quit_resp = _post(f"{base}/api/quit", {})
         assert quit_resp.get("ok") is True
     finally:
