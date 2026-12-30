@@ -193,7 +193,8 @@ class ChessBridgeService:
         with self._engine_cv:
             self._engine_cancel.set()
             self._engine_cancel = threading.Event()
-            self._engine_job = (token, b, pov, your_turn, mode_profile, self._engine_cancel)
+            # Fast instant pass first (single-PV max speed), followed by Deep Stockfish refinement on your turn.
+            self._engine_job = (token, b, pov, your_turn, mode_profile, False, self._engine_cancel)
             self._engine_cv.notify()
 
     def _engine_loop(self):
@@ -203,7 +204,7 @@ class ChessBridgeService:
                     self._engine_cv.wait_for(lambda: self._engine_job is not None or self._closed)
                     if self._closed:
                         return
-                    token, board, pov, your_turn, profile, flag = self._engine_job
+                    token, board, pov, your_turn, profile, is_refine, flag = self._engine_job
                     self._engine_job = None
                 try:
                     if self._engine is None:
@@ -214,13 +215,13 @@ class ChessBridgeService:
                     if flag.is_set():
                         continue
                     try:
-                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag)
+                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=1)
                     except Exception:
                         if flag.is_set():
                             continue
                         self._disconnect_engine()
                         self._engine = engine.connect(self.cfg)
-                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag)
+                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=1)
                     if flag.is_set() or not lines:
                         continue
                     best = lines[0]
@@ -229,9 +230,11 @@ class ChessBridgeService:
                     cp = best.cp * sign
                     mate = best.mate * sign if best.mate is not None else None
                     tag, why = coach.insight(board, best.pv)
+                    badge = coach.tactical_badge(board, mv, best.cp, best.mate)
                     outlook = self._build_outlook(board, pov, cp, mate, best.wdl, pov == board.turn)
 
                     ai_req = None
+                    should_refine = False
                     with self.lock:
                         if token != self._engine_gen:
                             continue
@@ -239,8 +242,10 @@ class ChessBridgeService:
                         self.error_text = ""
                         self.outlook_data = outlook
                         if your_turn:
+                            prev_uci = self.best_data.get("uci") if (is_refine and self.best_data) else None
                             sentence = coach.describe(board, mv)
                             bar_pct = int(50 + 50 * cp / (abs(cp) + 230))
+                            existing_ai = (self.best_data or {}).get("ai_advice", "") if prev_uci == mv.uci() else ""
                             self.best_data = {
                                 "uci": mv.uci(),
                                 "san": board.san(mv),
@@ -255,7 +260,8 @@ class ChessBridgeService:
                                 "bar_pct": max(4, min(96, bar_pct)),
                                 "instruction": sentence,
                                 "reason": why,
-                                "ai_advice": "",
+                                "badge": badge,
+                                "ai_advice": existing_ai,
                                 "pv_san": board.variation_san(best.pv[:5]),
                                 "stale": False,
                             }
@@ -265,14 +271,16 @@ class ChessBridgeService:
                             elif board.is_check():
                                 self.status_text = f"{coach.side(board.turn)} in check"
                                 self.status_kind = "red"
-                            elif tag in ("Fork", "Pin", "Loose piece"):
-                                self.status_text = f"{tag} available · {best.depth} ply"
+                            elif badge in ("Brilliant Sacrifice", "Fork", "Pin", "Loose piece"):
+                                self.status_text = f"{badge} · {best.depth} ply"
                                 self.status_kind = "orange"
                             else:
-                                self.status_text = "Your turn · Best move ready"
+                                self.status_text = "Your turn · Stockfish Best Move"
                                 self.status_kind = "green"
-                            self._ai_gen += 1
-                            ai_req = (token, self._ai_gen, board.copy(), best)
+                            if not existing_ai:
+                                self._ai_gen += 1
+                                ai_req = (token, self._ai_gen, board.copy(), best)
+                            should_refine = (not is_refine and profile == "Fast" and best.mate is None)
                         else:
                             if self.best_data:
                                 self.best_data["stale"] = True
@@ -284,6 +292,11 @@ class ChessBridgeService:
                         with self._ai_cv:
                             self._ai_job = ai_req
                             self._ai_cv.notify()
+                    if should_refine and not flag.is_set() and not self._closed:
+                        with self._engine_cv:
+                            if self._engine_job is None and token == self._engine_gen:
+                                self._engine_job = (token, board, pov, your_turn, "Balanced", True, flag)
+                                self._engine_cv.notify()
                 except Exception as exc:
                     logging.warning("Engine worker error: %s", exc)
                     self._disconnect_engine()

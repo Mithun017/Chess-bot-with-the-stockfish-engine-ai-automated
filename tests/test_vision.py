@@ -96,6 +96,9 @@ def test_replay_disambiguates_figurines_with_board_frame(qt):
     assert len(solved_13.move_stack) == 26 and solved_13.peek().uci() == "d8d1"
     # Combined lowercase Bishop check 'bb5+' normalizes cleanly to 'Bb5+'.
     assert notation(["1.","e4","d5","2.","exd5","xd5","3.","nf3","e5","4.","h3","bc5","5.","nc3","qe6","6.","bb5+","bd7"])[-2:] == ["Bb5+","Bd7"]
+    # Disambiguated piece moves after standalone lowercase piece icons must NOT become Bishop moves ('n' + 'bd2' -> 'Nbd2').
+    assert notation(["1.","d4","N","f6","2.","c4","e6","3.","n","f3","B","b4+","4.","n","bd2","b6"]) == ["d4","Nf6","c4","e6","Nf3","Bb4+","Nbd2","b6"]
+    assert notation(["1.","e4","e5","2.","n","f3","N","c6","3.","n","c3","N","f6","4.","n","d5","N","xd5","5.","exd5","N","b4","6.","n","xe5","Q","e7","7.","q","e2","N","bc2+"])[-1] == "Nbc2+"
     # Annotation badge like '(i)' or 'En passant' between White and Black moves must not stop notation.
     assert notation(["1.","a4","b5","2.","axb5","c5","3.","bxc6","(i)","Q","xc6"]) == ["a4","b5","axb5","c5","bxc6","Qxc6"]
     assert notation(["1.","a4","b5","2.","axb5","c5","3.","bxc6","En passant","Q","xc6"]) == ["a4","b5","axb5","c5","bxc6","Qxc6"]

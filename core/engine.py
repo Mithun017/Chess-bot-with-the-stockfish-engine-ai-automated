@@ -23,7 +23,7 @@ class Line:
 
 def limits(cfg):
     free = psutil.virtual_memory().available // (1024 * 1024)
-    threads = cfg['threads'] or min(4, max(1, (os.cpu_count() or 2) // 4))
+    threads = cfg['threads'] or min(8, max(2, (os.cpu_count() or 4) // 2))
     return {"Threads": min(threads, os.cpu_count() or 1),
             "Hash": max(16, min(cfg['hash'], free // 5))}
 
@@ -66,9 +66,10 @@ def analyse(engine, board, seconds, depth, cancelled, count=3, roots=None):
     return lines, time.monotonic() - start
 
 
-def search(engine, board, mode, target, cancelled):
-    seconds = {"Fast": .23, "Balanced": 1.6, "Deep": 7.0}[mode]
-    return analyse(engine,board,seconds,target + (6 if mode == 'Deep' else 0),cancelled)
+def search(engine, board, mode, target, cancelled, count=3):
+    seconds = {"Fast": .45, "Balanced": 2.0, "Deep": 7.0}[mode]
+    extra_depth = 6 if mode == 'Deep' else (3 if mode == 'Balanced' else 0)
+    return analyse(engine, board, seconds, target + extra_depth, cancelled, count=count)
 
 
 def comparison(engine, board, lines, cancelled):

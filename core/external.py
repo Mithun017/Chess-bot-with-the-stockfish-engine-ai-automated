@@ -67,7 +67,7 @@ _ANNOTATION_WORDS = {
 }
 
 
-def _normalize_move(token):
+def _normalize_move(token, after_piece=False):
     if not token:
         return ""
     low = token.lower()
@@ -78,22 +78,24 @@ def _normalize_move(token):
     if re.fullmatch(r"[o0]-[o0](?:-[o0])?[+#!?]*", low):
         return token.upper().replace("0", "O")
     # Chess.com icon font maps white pieces to lowercase (e.g. 'nc3', 'bc4', 'qh3').
-    if re.fullmatch(r"[kqrn][a-h1-8]{0,2}x?[a-h][1-8](?:=?[qrbnQRBN])?[+#!?]*", token):
-        token = token[0].upper() + token[1:]
-    elif re.fullmatch(r"b(?:[a-h1-8]?x?[a-h][1-8]|[a-h][1-8])(?:=?[qrbnQRBN])?[+#!?]*", token):
-        # 'b4' or 'bxa3'/'bxc4' is a pawn move; 'bc4', 'bb5+', 'b1c3', 'bxf7+' is a Bishop move.
-        if len(token) >= 3:
-            if token[1] in "abcdefhg" and token[1] != "x":
-                token = "B" + token[1:]
-            elif token[1] == "x" and len(token) >= 4 and token[2] not in "ac":
-                token = "B" + token[1:]
-            elif len(token) >= 4 and token[1] in "12345678":
-                token = "B" + token[1:]
+    # Only promote leading lowercase piece letter when not already preceded by a standalone piece token (e.g. 'n' + 'bd2' -> 'Nbd2').
+    if not after_piece:
+        if re.fullmatch(r"[kqrn][a-h1-8]{0,2}x?[a-h][1-8](?:=?[qrbnQRBN])?[+#!?]*", token):
+            token = token[0].upper() + token[1:]
+        elif re.fullmatch(r"b(?:[a-h1-8]?x?[a-h][1-8]|[a-h][1-8])(?:=?[qrbnQRBN])?[+#!?]*", token):
+            # 'b4' or 'bxa3'/'bxc4' is a pawn move; 'bc4', 'bb5+', 'b1c3', 'bxf7+' is a Bishop move.
+            if len(token) >= 3:
+                if token[1] in "abcdefhg" and token[1] != "x":
+                    token = "B" + token[1:]
+                elif token[1] == "x" and len(token) >= 4 and token[2] not in "ac":
+                    token = "B" + token[1:]
+                elif len(token) >= 4 and token[1] in "12345678":
+                    token = "B" + token[1:]
     token = re.sub(r"=([qrbn])", lambda m: "=" + m.group(1).upper(), token)
     return token
 
 
-def _clean_label(text):
+def _clean_label(text, after_piece=False):
     cleaned = "".join(ch for ch in text.translate(FIGURINES) if ch.isascii()).strip()
     if cleaned.lower() in PIECE_WORDS:
         return PIECE_WORDS[cleaned.lower()]
@@ -113,13 +115,14 @@ def _clean_label(text):
     )
     if re.fullmatch(r"[KQRBNkqrnb]\s+\S+", cleaned):
         cleaned = re.sub(r"\s+", "", cleaned)
-    return _normalize_move(cleaned)
+    return _normalize_move(cleaned, after_piece=after_piece)
 
 
 def _expand_labels(labels):
     expanded = []
     for raw in labels:
-        text = _clean_label(raw)
+        after_piece = bool(expanded and expanded[-1] in ("K", "Q", "R", "B", "N"))
+        text = _clean_label(raw, after_piece=after_piece)
         if not text:
             continue
         m = re.fullmatch(r"(\d+\.)\s*(\S+)", text)
@@ -549,6 +552,29 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             _warn_uia_once(f"OCR skipped: {exc}")
             return None
 
+    def _verify_against_ocr(candidate, prev_board=None):
+        ocr = _run_ocr()
+        if ocr is None or ocr.board_conf < 0.72:
+            return candidate, effective_white
+        eff_w = (not ocr.flipped) if ocr.flipped is not None else effective_white
+        if ocr.board_fen == candidate.board_fen():
+            return candidate, eff_w
+        turn_hint = "w" if candidate.turn == chess.WHITE else "b"
+        ocr_b = board_from_ocr(ocr, fallback_white=eff_w, fallback_turn=turn_hint)
+        if ocr_b is None:
+            return candidate, eff_w
+        confirm = _run_ocr()
+        if confirm is not None and confirm.board_fen == ocr.board_fen and confirm.board_fen != candidate.board_fen():
+            if prev_board is not None:
+                steps = step_by_ocr(prev_board, confirm.board_fen)
+                if steps:
+                    nxt = prev_board.copy()
+                    for m in steps:
+                        nxt.push(m)
+                    return nxt, eff_w
+            return ocr_b, eff_w
+        return candidate, eff_w
+
     # Initial connection / Refresh / Recovery: combine UIA and 2D Chess OCR.
     if prev is None or tracker is None:
         seed = None
@@ -557,22 +583,11 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
         except ValueError as exc:
             _warn_uia_once(exc)
         if seed is not None:
+            seed, effective_white = _verify_against_ocr(seed)
             if frame is not None:
                 det_w, new_rec = detect_orientation(frame, seed)
                 if det_w is not None and det_w != effective_white:
                     effective_white = det_w
-                    try:
-                        seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
-                    except ValueError:
-                        pass
-                if det_w is None:
-                    ocr = _run_ocr()
-                    if ocr is not None and ocr.flipped is not None:
-                        effective_white = not ocr.flipped
-                        try:
-                            seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
-                        except ValueError:
-                            pass
                 if new_rec is not None:
                     recognizer = new_rec
                 try:
@@ -614,6 +629,7 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             if n_uia <= 1 and n_prev > n_uia:
                 recognizer = None
                 clear_board_cache()
+            uia_board, effective_white = _verify_against_ocr(uia_board, prev)
             det_w, new_rec = detect_orientation(frame, uia_board) if frame is not None else (None, None)
             if det_w is not None:
                 effective_white = det_w

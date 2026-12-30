@@ -4,7 +4,7 @@ import pytest
 
 from core.coach import (describe, insight, grade, evaluation,
                         win_probs, win_score, outlook_label, material_summary,
-                        game_phase, king_status, position_tip)
+                        game_phase, king_status, position_tip, tactical_badge)
 from core.config import settings
 from core.game import parse_fen, Game, read_pgn, REVIEW
 from core.engine import connect, search, comparison
@@ -91,11 +91,14 @@ def test_real_engine_and_history(tmp_path):
         assert 45 <= win_score(wp, dp) <= 65
         assert win_probs(0, 2) == (100, 0, 0)
         assert win_probs(0, -1) == (0, 0, 100)
+        assert win_probs(800, None, (1000, 0, 0))[0] < 100
         assert outlook_label(85, 5) == "Winning position"
         assert "equal" in material_summary(board, True).lower()
+        assert "down 11" in material_summary(chess.Board("4k3/p7/8/8/8/8/8/3QK1B1 b - - 0 1"), False).lower()
         assert game_phase(board) == "Opening"
         assert "safe" in king_status(board, True).lower()
         assert len(position_tip(board, True, 30)) > 10
+        assert tactical_badge(board, lines[0].pv[0], lines[0].cp, lines[0].mate)
         mate = chess.Board("7k/8/5KQ1/8/8/8/8/8 w - - 0 1")
         forced,_ = search(engine,mate,"Fast",18,threading.Event())
         assert forced[0].mate==1

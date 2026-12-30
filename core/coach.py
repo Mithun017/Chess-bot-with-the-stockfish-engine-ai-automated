@@ -98,20 +98,27 @@ def win_probs(cp, mate=None, wdl=None, same_pov=True):
     """Return (win_pct, draw_pct, loss_pct) integers summing to 100 from the player's POV."""
     if mate is not None:
         return (100, 0, 0) if mate > 0 else (0, 0, 100)
+    win_f = 1.0 / (1.0 + math.exp(-0.00368208 * max(-4000, min(4000, cp))))
+    draw_f = 0.28 * math.exp(-(cp / 260.0) ** 2)
+    cp_w = win_f * (1.0 - draw_f) * 100.0
+    cp_d = draw_f * 100.0
+    cp_l = max(0.0, 100.0 - cp_w - cp_d)
     if wdl is not None:
         w, d, l = wdl if same_pov else (wdl[2], wdl[1], wdl[0])
         total = max(1, w + d + l)
-        wp = round(100 * w / total)
-        dp = round(100 * d / total)
-        lp = max(0, 100 - wp - dp)
-        if wp + dp + lp != 100:
-            wp = max(0, 100 - dp - lp)
-        return wp, dp, lp
-    win_f = 1.0 / (1.0 + math.exp(-0.00368208 * max(-4000, min(4000, cp))))
-    draw_f = 0.30 * math.exp(-(cp / 250.0) ** 2)
-    wp = round(max(0.0, min(100.0, win_f * (1.0 - draw_f) * 100)))
-    dp = round(max(0.0, min(100.0 - wp, draw_f * 100)))
-    lp = max(0, 100 - wp - dp)
+        wdl_w = 100.0 * w / total
+        wdl_d = 100.0 * d / total
+        wdl_l = 100.0 * l / total
+        wp = round(0.65 * cp_w + 0.35 * wdl_w)
+        dp = round(0.65 * cp_d + 0.35 * wdl_d)
+    else:
+        wp = round(cp_w)
+        dp = round(cp_d)
+    wp = max(1, min(99, wp))
+    dp = max(0, min(99 - wp, dp))
+    lp = max(1, 100 - wp - dp)
+    if wp + dp + lp != 100:
+        dp = max(0, 100 - wp - lp)
     return wp, dp, lp
 
 
@@ -163,8 +170,26 @@ def material_summary(board, pov):
     if diff == 0:
         return "Material is equal"
     if diff > 0:
-        return f"Material: You are up +{diff} points"
-    return f"Material: Down {diff} points"
+        return f"Material: Up {diff} point" + ("s" if diff != 1 else "")
+    return f"Material: Down {abs(diff)} point" + ("s" if abs(diff) != 1 else "")
+
+
+def tactical_badge(board, move, cp, mate=None):
+    """Identify brilliant sacrifices, mates, or sharp tactics found by Stockfish."""
+    if mate is not None and mate > 0:
+        return "Forced Mate"
+    after = board.copy()
+    after.push(move)
+    if after.is_checkmate():
+        return "Checkmate"
+    piece = board.piece_at(move.from_square)
+    moved_val = _PIECE_VALUES.get(piece.piece_type, 0) if piece else 0
+    captured = board.piece_at(move.to_square)
+    cap_val = _PIECE_VALUES.get(captured.piece_type, 0) if captured else (1 if board.is_en_passant(move) else 0)
+    if moved_val >= 3 and after.is_attacked_by(not board.turn, move.to_square) and moved_val > cap_val + 1 and cp >= 150:
+        return "Brilliant Sacrifice"
+    tag, _ = insight(board, (move,))
+    return tag or ("Strong Best Move" if cp >= 120 else "Best Move")
 
 
 def game_phase(board):
