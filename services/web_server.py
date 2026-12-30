@@ -213,7 +213,14 @@ class ChessBridgeService:
                             self._bump()
                     if flag.is_set():
                         continue
-                    lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag)
+                    try:
+                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag)
+                    except Exception:
+                        if flag.is_set():
+                            continue
+                        self._disconnect_engine()
+                        self._engine = engine.connect(self.cfg)
+                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag)
                     if flag.is_set() or not lines:
                         continue
                     best = lines[0]

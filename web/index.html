@@ -902,14 +902,11 @@
               lastSeq = data.seq;
               render(data);
             }
-          } catch (_) {
-          } finally {
-            setTimeout(poll, 50);
           }
+        } catch (_) {
+        } finally {
+          setTimeout(poll, 50);
         }
-      } catch (_) {
-      } finally {
-        setTimeout(poll, 50);
       }
       poll();
     })();

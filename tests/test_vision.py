@@ -254,20 +254,20 @@ def test_ocr_lme_turn_opposite_of_moving_piece(monkeypatch):
     img = np.zeros((400, 400, 3), dtype=np.uint8)
     common = [
         {"class_id": 0, "conf": 0.99, "xyxy": (0.0, 0.0, 400.0, 400.0)},
-        {"class_id": 6, "conf": 0.95, "xyxy": (200.0, 350.0, 250.0, 400.0)},  # wK e1
-        {"class_id": 12, "conf": 0.95, "xyxy": (200.0, 0.0, 250.0, 50.0)},   # bK e8
+        {"class_id": 11, "conf": 0.95, "xyxy": (200.0, 350.0, 250.0, 400.0)}, # white_king e1
+        {"class_id": 5, "conf": 0.95, "xyxy": (200.0, 0.0, 250.0, 50.0)},    # black_king e8
         {"class_id": 15, "conf": 0.90, "xyxy": (200.0, 200.0, 250.0, 250.0)}, # lme e4
     ]
-    # White pawn landed on lme e4 -> Black's turn ('b')
+    # Black pawn (class 1) landed on lme e4 -> White's turn ('w')
     monkeypatch.setattr(ocr, "_infer_boxes", lambda *a, **k: common + [
         {"class_id": 1, "conf": 0.92, "xyxy": (205.0, 205.0, 245.0, 245.0)},
     ])
-    assert ocr.read_board(img).turn == "b"
-    # Black knight landed on lme e4 -> White's turn ('w')
+    assert ocr.read_board(img).turn == "w"
+    # White bishop (class 9) landed on lme e4 -> Black's turn ('b')
     monkeypatch.setattr(ocr, "_infer_boxes", lambda *a, **k: common + [
         {"class_id": 9, "conf": 0.92, "xyxy": (205.0, 205.0, 245.0, 245.0)},
     ])
-    assert ocr.read_board(img).turn == "w"
+    assert ocr.read_board(img).turn == "b"
 
 
 def test_replay_keeps_pawn_b5_over_bishop_bb5_with_future_rook(qt):

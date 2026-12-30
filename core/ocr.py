@@ -166,8 +166,8 @@ def read_board(image, conf=0.25):
                 if best_piece is None or p["conf"] > best_piece["conf"]:
                     best_piece = p
         if best_piece is not None:
-            # lme highlights the piece that just landed, so the other side moves next.
-            turn = "b" if best_piece["class_id"] <= 6 else "w"
+            # CLASS_NAMES 1..6 are black pieces, 7..12 are white pieces; lme marks the side that just moved.
+            turn = "w" if best_piece["class_id"] <= 6 else "b"
             turn_conf = (best_lme["conf"] + best_piece["conf"]) / 2.0
 
     fen = _build_fen(grid, bool(flipped))
