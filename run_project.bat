@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
 pushd "%~dp0" || exit /b 1
-set "mode=online"
+set "mode=attach"
 if "%~1"=="" goto prepare
 for %%M in (desktop web classroom online attach local check) do if /i "%~1"=="%%M" set "mode=%%M"
 if /i "%~1"=="%mode%" goto prepare

@@ -629,22 +629,44 @@ def _make_handler(service: ChessBridgeService):
                     target = body.get("target", "desktop")
                     try:
                         import ctypes
-                        w = ctypes.windll.user32.GetSystemMetrics(0)
-                        h = ctypes.windll.user32.GetSystemMetrics(1)
+                        from ctypes import wintypes
+                        ctypes.windll.user32.SetProcessDPIAware()
+                        rect = wintypes.RECT()
+                        if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
+                            ax, ay, ar, ab = rect.left, rect.top, rect.right, rect.bottom
+                        else:
+                            ax, ay, ar, ab = 0, 0, 1536, 912
                     except Exception:
-                        w, h = 1536, 912
-                    panel_w = min(446, max(400, round(w * 0.29)))
+                        ax, ay, ar, ab = 0, 0, 1536, 912
+                    scale = launcher._dpi_scale()
+                    w, h = ar - ax, ab - ay
+                    panel_w = round(min(446, max(400, round((w / scale) * 0.29))) * scale)
                     class _Area:
-                        def __init__(self, width, height):
-                            self._w, self._h = width, height
-                        def x(self): return 0
-                        def y(self): return 0
+                        def __init__(self, x0, y0, width, height):
+                            self._x, self._y, self._w, self._h = x0, y0, width, height
+                        def x(self): return self._x
+                        def y(self): return self._y
                         def width(self): return self._w
                         def height(self): return self._h
-                        def right(self): return self._w - 1
-                    launcher.open_practice(target, _Area(w, h), w - panel_w)
+                        def right(self): return self._x + self._w - 1
+                    area = _Area(ax, ay, w, h)
+                    panel_x = ax + w - panel_w
+                    launcher.open_practice(target, area, panel_x)
+                    threading.Thread(
+                        target=launcher.snap_side_by_side,
+                        args=(area, panel_x, panel_w, True, 3.0),
+                        daemon=True,
+                    ).start()
                     service.set_mode("live")
                     self._send_json(service.state())
+                elif path == "/api/quit":
+                    srv = self.server
+                    self._send_json({"ok": True})
+                    def _stop_all():
+                        time.sleep(0.1)
+                        service.shutdown()
+                        srv.shutdown()
+                    threading.Thread(target=_stop_all, daemon=True).start()
                 else:
                     self._send_json({"error": "Unknown endpoint"}, HTTPStatus.NOT_FOUND)
             except Exception as exc:

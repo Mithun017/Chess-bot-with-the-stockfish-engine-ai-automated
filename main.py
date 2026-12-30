@@ -6,12 +6,12 @@ import traceback
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtCore import QTimer
 from core.config import DATA, settings, binary
-from core.launcher import browser, open_practice, open_web_panel
+from core.launcher import browser, open_practice, open_web_panel, snap_side_by_side
 from ui.board import icon
 from ui.controller import Controller
 
 
-def _work_area():
+def _work_area(dpi_aware=False):
     class Area:
         def __init__(self, l, t, r, b):
             self._l, self._t, self._r, self._b = l, t, r, b
@@ -23,6 +23,8 @@ def _work_area():
     try:
         import ctypes
         from ctypes import wintypes
+        if dpi_aware:
+            ctypes.windll.user32.SetProcessDPIAware()
         rect = wintypes.RECT()
         if ctypes.windll.user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(rect), 0):
             return Area(rect.left, rect.top, rect.right, rect.bottom)
@@ -42,13 +44,18 @@ def _server_running(port):
 
 
 def _launch_windows(url, mode):
-    area = _work_area()
-    panel_w = min(446, max(400, round(area.width() * 0.29)))
+    from core.launcher import _dpi_scale
+    area = _work_area(dpi_aware=True)
+    scale = _dpi_scale()
+    logical_w = area.width() / scale
+    panel_w = round(min(446, max(400, round(logical_w * 0.29))) * scale)
     panel_x = area.x() + area.width() - panel_w
+    want_chess = mode in ("desktop", "web", "classroom", "online")
     try:
         open_web_panel(url, area, panel_w, x=panel_x)
-        if mode in ("desktop", "web", "classroom", "online"):
+        if want_chess:
             open_practice(mode, area, panel_x)
+        snap_side_by_side(area, panel_x, panel_w, snap_chess=want_chess)
     except Exception as exc:
         logging.warning("Could not open browser window automatically: %s", exc)
 
@@ -72,8 +79,8 @@ def _run_web(mode, headless=False):
     if not headless:
         _launch_windows(url, mode)
     try:
-        while True:
-            time.sleep(0.5)
+        while not service._closed:
+            time.sleep(0.3)
     except KeyboardInterrupt:
         pass
     finally:
@@ -97,7 +104,7 @@ def main():
         return 0
 
     mode = next((item for item in ("local", "attach", "web", "desktop", "classroom", "online")
-                 if "--" + item in sys.argv), "online")
+                 if "--" + item in sys.argv), "attach")
     smoke = "--smoke" in sys.argv
     if "--server" in sys.argv:
         return _run_web(mode, headless=True)

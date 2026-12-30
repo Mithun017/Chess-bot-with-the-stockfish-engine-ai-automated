@@ -9,7 +9,7 @@ if (!(Test-Path $icon)) {
 }
 
 $target = if (Test-Path $pythonw) { $pythonw } else { $exe }
-$args = if ($target -eq $pythonw) { 'main.py' } else { '' }
+$args = if ($target -eq $pythonw) { 'main.py --attach' } else { '' }
 $workDir = if ($target -eq $pythonw) { $root } else { Split-Path $exe -Parent }
 $iconLoc = if (Test-Path $icon) { "$icon,0" } else { "$target,0" }
 

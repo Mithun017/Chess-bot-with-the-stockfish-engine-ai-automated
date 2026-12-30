@@ -73,6 +73,8 @@ def test_web_ui_server_pipeline(tmp_path):
 
         undone = _post(f"{base}/api/reset", {})
         assert undone["move_number"] == 1
+        quit_resp = _post(f"{base}/api/quit", {})
+        assert quit_resp.get("ok") is True
     finally:
         service.shutdown()
         server.shutdown()
