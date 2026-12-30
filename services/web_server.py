@@ -659,6 +659,17 @@ def _make_handler(service: ChessBridgeService):
                     ).start()
                     service.set_mode("live")
                     self._send_json(service.state())
+                elif path == "/api/minimize":
+                    try:
+                        import win32con, win32gui
+                        def _min(h, _):
+                            if win32gui.IsWindowVisible(h) and "chessmind ai" in (win32gui.GetWindowText(h) or "").lower():
+                                win32gui.ShowWindow(h, win32con.SW_MINIMIZE)
+                            return True
+                        win32gui.EnumWindows(_min, None)
+                    except Exception:
+                        pass
+                    self._send_json({"ok": True})
                 elif path == "/api/quit":
                     srv = self.server
                     self._send_json({"ok": True})
