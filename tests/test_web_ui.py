@@ -34,7 +34,18 @@ def _wait_ready(base):
     raise AssertionError("Stockfish web backend did not finish in time")
 
 
-def test_web_ui_server_pipeline():
+def test_web_ui_server_pipeline(tmp_path):
+    import re, shutil, subprocess
+    from pathlib import Path
+    html_text = Path(__file__).resolve().parents[1].joinpath("web", "index.html").read_text(encoding="utf-8")
+    m = re.search(r"<script>(.*)</script>", html_text, re.S)
+    assert m is not None
+    if shutil.which("node"):
+        js_file = tmp_path / "app.js"
+        js_file.write_text(m.group(1), encoding="utf-8")
+        proc = subprocess.run(["node", "--check", str(js_file)], text=True, capture_output=True)
+        assert proc.returncode == 0, proc.stderr
+
     server, service, port = start_server(port=0, mode="local", start_monitor=False)
     base = f"http://127.0.0.1:{port}"
     try:

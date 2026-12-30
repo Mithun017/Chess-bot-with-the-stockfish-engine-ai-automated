@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import mimetypes
+import os
 import threading
 import time
 from functools import partial
@@ -606,13 +607,13 @@ def _make_handler(service: ChessBridgeService):
                     self._send_json(service.reset_board())
                 elif path == "/api/open_chess":
                     target = body.get("target", "desktop")
-                    panel_w = 420
                     try:
                         import ctypes
                         w = ctypes.windll.user32.GetSystemMetrics(0)
                         h = ctypes.windll.user32.GetSystemMetrics(1)
                     except Exception:
                         w, h = 1536, 912
+                    panel_w = min(446, max(400, round(w * 0.29)))
                     class _Area:
                         def __init__(self, width, height):
                             self._w, self._h = width, height
@@ -621,7 +622,7 @@ def _make_handler(service: ChessBridgeService):
                         def width(self): return self._w
                         def height(self): return self._h
                         def right(self): return self._w - 1
-                    launcher.open_practice(target, _Area(w, h), panel_w + 8)
+                    launcher.open_practice(target, _Area(w, h), w - panel_w)
                     service.set_mode("live")
                     self._send_json(service.state())
                 else:
@@ -633,7 +634,7 @@ def _make_handler(service: ChessBridgeService):
 
 
 class ReusableHTTPServer(ThreadingHTTPServer):
-    allow_reuse_address = True
+    allow_reuse_address = os.name != "nt"
 
 
 def start_server(port=18765, mode="live", cfg=None, start_monitor=True):

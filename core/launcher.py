@@ -36,8 +36,9 @@ def open_practice(mode, area, panel_x):
     subprocess.Popen([str(browser()), *browser_args(mode, area, panel_x)])
 
 
-def open_web_panel(url, area, width=420):
-    args = [f"--window-position={area.x()},{area.y()}",
+def open_web_panel(url, area, width=446, x=None):
+    pos_x = area.x() + area.width() - width if x is None else x
+    args = [f"--window-position={pos_x},{area.y()}",
             f"--window-size={width},{area.height()}",
             f"--app={url}"]
     subprocess.Popen([str(browser()), *args])

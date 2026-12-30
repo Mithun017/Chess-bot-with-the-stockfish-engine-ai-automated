@@ -281,7 +281,7 @@ def _disambiguate(board, token, frame_fn, white):
     return candidates[0] if candidates else None
 
 
-def _solve_tokens(board, tokens, idx, frame_fn, white, budget):
+def _solve_tokens(board, tokens, idx, frame_fn, white, budget, strict_pawn=False):
     if idx == len(tokens):
         return board
     if budget[0] <= 0 or board.is_game_over():
@@ -290,30 +290,34 @@ def _solve_tokens(board, tokens, idx, frame_fn, white, budget):
     token = tokens[idx]
     bare_square = bool(re.fullmatch(r"[a-h][1-8][+#]?", token))
     candidates = []
-    if not bare_square:
+    if not bare_square or strict_pawn:
         try:
             candidates = [board.parse_san(token)]
         except ValueError:
             pass
     if not candidates:
         candidates = _candidates(board, token, frame_fn, white)
+    elif bare_square and strict_pawn:
+        extra = [m for m in _candidates(board, token, frame_fn, white) if m not in candidates]
+        candidates.extend(extra)
     for move in candidates:
         if not board.is_legal(move):
             continue
         nxt = board.copy()
         nxt.push(move)
-        solved = _solve_tokens(nxt, tokens, idx + 1, frame_fn, white, budget)
+        solved = _solve_tokens(nxt, tokens, idx + 1, frame_fn, white, budget, strict_pawn)
         if solved is not None:
             return solved
     return None
 
 
 def replay(tokens, frame_fn=None, white=True, prev=None):
+    strict_pawn = any(t and t[0] in "KQRBN" for t in tokens)
     if prev is not None and len(tokens) >= len(prev.move_stack):
-        solved = _solve_tokens(prev.copy(), tokens, len(prev.move_stack), frame_fn, white, [400])
+        solved = _solve_tokens(prev.copy(), tokens, len(prev.move_stack), frame_fn, white, [400], strict_pawn)
         if solved is not None:
             return solved
-    solved = _solve_tokens(chess.Board(), tokens, 0, frame_fn, white, [800])
+    solved = _solve_tokens(chess.Board(), tokens, 0, frame_fn, white, [800], strict_pawn)
     if solved is None:
         raise ValueError("Incomplete or invalid move history.")
     return solved
@@ -547,30 +551,41 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
 
     # Initial connection / Refresh / Recovery: combine UIA and 2D Chess OCR.
     if prev is None or tracker is None:
-        ocr = _run_ocr()
-        if ocr is not None and ocr.flipped is not None:
-            effective_white = not ocr.flipped
         seed = None
         try:
             seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
         except ValueError as exc:
             _warn_uia_once(exc)
-        if seed is not None and ocr is not None and seed.board_fen() == ocr.board_fen:
-            if ocr.flipped is None:
+        if seed is not None:
+            if frame is not None:
                 det_w, new_rec = detect_orientation(frame, seed)
-                if det_w is not None:
+                if det_w is not None and det_w != effective_white:
                     effective_white = det_w
+                    try:
+                        seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
+                    except ValueError:
+                        pass
+                if det_w is None:
+                    ocr = _run_ocr()
+                    if ocr is not None and ocr.flipped is not None:
+                        effective_white = not ocr.flipped
+                        try:
+                            seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
+                        except ValueError:
+                            pass
                 if new_rec is not None:
                     recognizer = new_rec
-            if frame is not None:
                 try:
                     tracker = FrameTracker(frame, effective_white, seed)
                 except Uncertain:
                     pass
             return seed, detected, effective_white, recognizer, tracker
+
+        ocr = _run_ocr()
         if ocr is not None:
-            turn_hint = ("b" if len(seed.move_stack) % 2 else "w") if seed is not None else None
-            ocr_board = board_from_ocr(ocr, fallback_white=effective_white, fallback_turn=turn_hint)
+            if ocr.flipped is not None:
+                effective_white = not ocr.flipped
+            ocr_board = board_from_ocr(ocr, fallback_white=effective_white)
             if ocr_board is not None:
                 if ocr.flipped is None and frame is not None:
                     det_w, _ = detect_orientation(frame, ocr_board)
@@ -582,25 +597,9 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
                     except Uncertain:
                         pass
                 return ocr_board, detected, effective_white, recognizer, tracker
-        if seed is not None:
-            if frame is not None:
-                det_w, new_rec = detect_orientation(frame, seed)
-                if det_w is not None and det_w != effective_white:
-                    effective_white = det_w
-                    try:
-                        seed = position(exe, url, title, rows, target, frame_fn, effective_white, None)
-                    except ValueError:
-                        pass
-                if new_rec is not None:
-                    recognizer = new_rec
-                try:
-                    tracker = FrameTracker(frame, effective_white, seed)
-                except Uncertain:
-                    pass
-            return seed, detected, effective_white, recognizer, tracker
         raise ValueError("Waiting for Chess.com board to appear.")
 
-    # Periodic 0.5s full sync or fast FrameTracker step.
+    # Periodic 0.5s UIA sync + fast FrameTracker step (OCR runs only if UIA misses moves).
     uia_board = None
     try:
         uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
@@ -608,8 +607,10 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
         _warn_uia_once(exc)
 
     if uia_board is not None:
-        n_uia, n_prev = len(uia_board.move_stack), len(prev.move_stack)
-        if (n_uia > n_prev and uia_board.board_fen() != prev.board_fen()) or (n_uia < n_prev and n_uia <= 1):
+        if (uia_board.board_fen() != prev.board_fen()
+                or uia_board.turn != prev.turn
+                or (not prev.move_stack and uia_board.move_stack)):
+            n_uia, n_prev = len(uia_board.move_stack), len(prev.move_stack)
             if n_uia <= 1 and n_prev > n_uia:
                 recognizer = None
                 clear_board_cache()
@@ -638,15 +639,11 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             clear_board_cache()
             tracker = None
 
-    if force_sync and not moved:
+    if uia_board is None and force_sync and not moved:
         ocr = _run_ocr()
         if ocr is not None:
             if ocr.flipped is not None:
                 effective_white = not ocr.flipped
-            if uia_board is not None and uia_board.board_fen() == ocr.board_fen and uia_board.board_fen() != prev.board_fen():
-                if frame is not None:
-                    tracker = FrameTracker(frame, effective_white, uia_board)
-                return uia_board, detected, effective_white, recognizer, tracker
             if ocr.board_fen != prev.board_fen():
                 steps = step_by_ocr(prev, ocr.board_fen)
                 if steps:
@@ -657,10 +654,13 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
                         tracker = FrameTracker(frame, effective_white, nxt)
                     return nxt, detected, effective_white, recognizer, tracker
                 ocr_board = board_from_ocr(ocr, fallback_white=effective_white)
-                if ocr_board is not None:
-                    if frame is not None:
-                        tracker = FrameTracker(frame, effective_white, ocr_board)
-                    return ocr_board, detected, effective_white, recognizer, tracker
+                if ocr_board is not None and ocr.board_conf >= 0.7:
+                    # Confirm on a quick second OCR pass when overwriting a tracked game so animations never reset moves.
+                    confirm = _run_ocr() if prev.move_stack else ocr
+                    if confirm is not None and confirm.board_fen == ocr.board_fen:
+                        if frame is not None:
+                            tracker = FrameTracker(frame, effective_white, ocr_board)
+                        return ocr_board, detected, effective_white, recognizer, tracker
 
     return prev, detected, effective_white, recognizer, tracker
 

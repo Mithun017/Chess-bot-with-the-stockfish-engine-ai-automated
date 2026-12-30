@@ -41,6 +41,18 @@ def _server_running(port):
         return False
 
 
+def _launch_windows(url, mode):
+    area = _work_area()
+    panel_w = min(446, max(400, round(area.width() * 0.29)))
+    panel_x = area.x() + area.width() - panel_w
+    try:
+        open_web_panel(url, area, panel_w, x=panel_x)
+        if mode in ("desktop", "web", "classroom", "online"):
+            open_practice(mode, area, panel_x)
+    except Exception as exc:
+        logging.warning("Could not open browser window automatically: %s", exc)
+
+
 def _run_web(mode, headless=False):
     from services.web_server import start_server
     cfg = settings()
@@ -52,28 +64,13 @@ def _run_web(mode, headless=False):
         elif arg == "--port" and idx + 1 < len(sys.argv):
             port = int(sys.argv[idx + 1])
     if not headless and _server_running(port):
-        url = f"http://127.0.0.1:{port}/"
-        area = _work_area()
-        panel_w = min(430, max(385, area.width() // 4))
-        try:
-            open_web_panel(url, area, panel_w)
-            if mode in ("desktop", "web", "classroom", "online"):
-                open_practice(mode, area, area.x() + panel_w + 8)
-        except Exception as exc:
-            logging.warning("Could not open browser window automatically: %s", exc)
+        _launch_windows(f"http://127.0.0.1:{port}/", mode)
         return 0
     server, service, actual_port = start_server(port=port, mode=initial_mode, cfg=cfg, start_monitor=(initial_mode == "live"))
     url = f"http://127.0.0.1:{actual_port}/"
     print(f"ChessMind Web UI running at {url}", flush=True)
     if not headless:
-        area = _work_area()
-        panel_w = min(430, max(385, area.width() // 4))
-        try:
-            open_web_panel(url, area, panel_w)
-            if mode in ("desktop", "web", "classroom", "online"):
-                open_practice(mode, area, area.x() + panel_w + 8)
-        except Exception as exc:
-            logging.warning("Could not open browser window automatically: %s", exc)
+        _launch_windows(url, mode)
     try:
         while True:
             time.sleep(0.5)

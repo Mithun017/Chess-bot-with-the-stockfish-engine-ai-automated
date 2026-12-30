@@ -246,3 +246,46 @@ def test_ocr_helpers(qt):
         res = read_board(padded)
         if res is not None:
             assert res.board_fen == after_e4.board_fen()
+
+
+def test_ocr_lme_turn_opposite_of_moving_piece(monkeypatch):
+    import numpy as np
+    from core import ocr
+    img = np.zeros((400, 400, 3), dtype=np.uint8)
+    common = [
+        {"class_id": 0, "conf": 0.99, "xyxy": (0.0, 0.0, 400.0, 400.0)},
+        {"class_id": 6, "conf": 0.95, "xyxy": (200.0, 350.0, 250.0, 400.0)},  # wK e1
+        {"class_id": 12, "conf": 0.95, "xyxy": (200.0, 0.0, 250.0, 50.0)},   # bK e8
+        {"class_id": 15, "conf": 0.90, "xyxy": (200.0, 200.0, 250.0, 250.0)}, # lme e4
+    ]
+    # White pawn landed on lme e4 -> Black's turn ('b')
+    monkeypatch.setattr(ocr, "_infer_boxes", lambda *a, **k: common + [
+        {"class_id": 1, "conf": 0.92, "xyxy": (205.0, 205.0, 245.0, 245.0)},
+    ])
+    assert ocr.read_board(img).turn == "b"
+    # Black knight landed on lme e4 -> White's turn ('w')
+    monkeypatch.setattr(ocr, "_infer_boxes", lambda *a, **k: common + [
+        {"class_id": 9, "conf": 0.92, "xyxy": (205.0, 205.0, 245.0, 245.0)},
+    ])
+    assert ocr.read_board(img).turn == "w"
+
+
+def test_replay_keeps_pawn_b5_over_bishop_bb5_with_future_rook(qt):
+    # Reproduces 36. Bf2 b5 followed by 39. Rb6 where b6 later holds a high-contrast White Rook.
+    tokens = [
+        "Nf3", "Nf6", "d4", "g6", "c4", "Bg7", "Nc3", "O-O", "e4", "d6",
+        "Be2", "c5", "d5", "e6", "Be3", "exd5", "cxd5", "Ng4", "Bf4", "f5",
+        "exf5", "Rxf5", "Qd2", "Na6", "O-O", "Qf8", "Bg3", "Bxc3", "bxc3", "Nf6",
+        "Bd3", "Rxd5", "Bc4", "Nc7", "Bxd5+", "Ncxd5", "Rfe1", "Bf5", "h3", "c4",
+        "Qd4", "Rc8", "Nd2", "b6", "Nxc4", "Rc6", "Nxd6", "Rxd6", "c4", "Rd8",
+        "cxd5", "Rxd5", "Qa4", "Ra5", "Qc4+", "Qf7", "Qxf7+", "Kxf7", "Rac1", "Nd5",
+        "Re5", "Bd7", "f4", "Nb4", "Rc7", "Rxe5", "fxe5", "Ke6", "Rxa7", "h5",
+        "Bf2", "b5", "a3", "Nc6", "Ra6", "Kxe5", "Rb6", "Ne7", "Bc5", "Nd5",
+    ]
+    solved = replay(tokens)
+    assert solved.board_fen() == "8/3b4/1R4p1/1pBnk2p/8/P6P/6P1/6K1"
+    assert solved.piece_at(chess.B5) == chess.Piece(chess.PAWN, chess.BLACK)
+    assert solved.piece_at(chess.D7) == chess.Piece(chess.BISHOP, chess.BLACK)
+    shot = render(Board(mini=True), solved, True, 480)
+    solved_with_frame = replay(tokens, frame_fn=lambda: shot, white=True)
+    assert solved_with_frame.board_fen() == solved.board_fen()
