@@ -681,6 +681,29 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
     return prev, detected, effective_white, recognizer, tracker
 
 
+def sync_finished_moves(hwnd, prev, white=True):
+    """Best-effort read of final moves (e.g., checkmate before end-of-game modal blocks _validate_page_controls)."""
+    if prev is None or not prev.move_stack:
+        return None
+    from core.access import browser_document, clear_board_cache, read_nodes
+    clear_board_cache()
+    _, doc, exe, url, title = browser_document(hwnd)
+    kind = page_type(exe, url, title)
+    if not kind:
+        return None
+    rows, _ = read_nodes(None, doc)
+    texts = []
+    for name, _, _, typ, _, _ in rows:
+        if typ == 50000 and name.lower() in ("resign", "abort", "rematch", "new bot", "play again"):
+            break
+        if typ == 50020 and name:
+            texts.append(name)
+    listed = _tokens(texts)
+    if not listed or len(listed) <= len(prev.move_stack):
+        return None
+    return replay(listed, None, white, prev)
+
+
 class Monitor(QObject):
     update = pyqtSignal(int,str,object)
 

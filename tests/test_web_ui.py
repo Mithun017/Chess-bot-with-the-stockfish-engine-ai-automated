@@ -52,16 +52,32 @@ def test_web_ui_server_pipeline(tmp_path):
         with _OPENER.open(f"{base}/", timeout=5) as r:
             html = r.read().decode("utf-8")
             assert "GAME OUTLOOK" in html and "NVIDIA AI COACH" in html
+            assert 'id="strat-best"' in html and 'id="strat-sac"' in html
+            assert 'id="strat-dumb"' in html and 'id="elo-select"' in html
+            assert 'id="grade-strip"' in html
+            assert 'value="200"' in html and 'value="3200"' in html and 'value="max"' in html
         st = _wait_ready(base)
         assert st["best"]["uci"] in st["legal_moves"]
         assert 0 <= st["outlook"]["win_odds"] <= 100
         assert st["outlook"]["win_pct"] + st["outlook"]["draw_pct"] + st["outlook"]["loss_pct"] == 100
 
-        # Play top move and verify last_move + move_number update smoothly.
+        # Play top move and verify last_move + move_number + live move_counts update smoothly.
         played = _post(f"{base}/api/move", {"uci": st["best"]["uci"]})
         assert played["last_move"]["uci"] == st["best"]["uci"]
         st2 = _wait_ready(base)
         assert st2["turn"] == "black"
+        grade_deadline = time.monotonic() + 8
+        while sum(st2["move_counts"].values()) == 0 and time.monotonic() < grade_deadline:
+            time.sleep(0.05)
+            st2 = _get(f"{base}/api/state")
+        assert sum(st2["move_counts"].values()) == 1
+        assert st2["last_grade"] is not None
+
+        undone_move = _post(f"{base}/api/undo", {})
+        assert undone_move["move_number"] == 1 and sum(undone_move["move_counts"].values()) == 0
+        _wait_ready(base)
+        _post(f"{base}/api/move", {"uci": st["best"]["uci"]})
+        _wait_ready(base)
 
         # Load a 20-move mid-game position directly and verify Black/White analysis + Win Odds.
         mid_fen = "5knr/p4ppp/1P1q4/3p4/1R1n2P1/7P/P4P2/2BR2K1 b - - 0 20"
@@ -73,7 +89,71 @@ def test_web_ui_server_pipeline(tmp_path):
 
         undone = _post(f"{base}/api/reset", {})
         assert undone["move_number"] == 1
+
+        # Verify ELO setting (200 -> 1600 -> 3200 -> Max) and Play Dumb 2-move auto-revert.
+        for rating in (200, 1600, 3200):
+            elo_st = _post(f"{base}/api/elo", {"elo": rating})
+            assert elo_st["elo"] == rating
+            elo_ready = _wait_ready(base)
+            assert elo_ready["elo"] == rating and elo_ready["best"]["uci"] in elo_ready["legal_moves"]
+        max_st = _post(f"{base}/api/elo", {"elo": "Max"})
+        assert max_st["elo"] is None
+
+        sac_st = _post(f"{base}/api/strategy", {"strategy": "sacrifice"})
+        assert sac_st["strategy"] == "sacrifice"
+        sac_ready = _wait_ready(base)
+        assert sac_ready["strategy"] == "sacrifice" and sac_ready["best"]["uci"]
+
+        dumb_st = _post(f"{base}/api/strategy", {"strategy": "dumb"})
+        assert dumb_st["strategy"] == "dumb" and dumb_st["dumb_left"] == 2
+        d1 = _wait_ready(base)
+        assert d1["strategy"] == "dumb" and d1["dumb_left"] == 2
+        _post(f"{base}/api/move", {"uci": d1["best"]["uci"]})
+        d2 = _wait_ready(base)
+        assert d2["strategy"] == "dumb" and d2["dumb_left"] == 1
+        _post(f"{base}/api/move", {"uci": d2["best"]["uci"]})
+        d3 = _wait_ready(base)
+        assert d3["strategy"] == "best" and d3["dumb_left"] == 0
+
         assert _post(f"{base}/api/move_window", {"dx": 0, "dy": 0}).get("ok") is True
+
+        # Simulate live multi-ply tracking from mid-game (2-ply jump + checkmate + new game reset).
+        import chess
+        mid_start = chess.Board("5knr/p4ppp/1P1q4/3p4/1R1n2P1/7P/P4P2/2BR2K1 w - - 0 20")
+        with service.lock:
+            service.mode = "live"
+            service.verified = True
+            service.white = True
+            service._reset_match_stats()
+            service._live_synced = True
+            service._record_player_move(service.board, mid_start, True, initial_sync=True)
+            service.board = mid_start.copy()
+        assert sum(service.state()["move_counts"].values()) == 0
+
+        two_step = mid_start.copy()
+        w_mv = two_step.parse_san("Rbxd4")
+        two_step.push(w_mv)
+        b_mv = two_step.parse_san("Qe5")
+        two_step.push(b_mv)
+        with service.lock:
+            service._record_player_move(service.board, two_step, True, initial_sync=False)
+            service.board = two_step.copy()
+        service._submit_analysis()
+        end_wait = time.monotonic() + 12
+        while time.monotonic() < end_wait:
+            st_live = service.state()
+            if sum(st_live["move_counts"].values()) >= 1 and not service._grade_queue:
+                break
+            time.sleep(0.05)
+        assert sum(service.state()["move_counts"].values()) == 1
+
+        # New match from starting board resets counters back to 0.
+        with service.lock:
+            fresh = chess.Board()
+            service._record_player_move(service.board, fresh, True, initial_sync=False)
+            service.board = fresh
+        assert sum(service.state()["move_counts"].values()) == 0
+
         quit_resp = _post(f"{base}/api/quit", {})
         assert quit_resp.get("ok") is True
     finally:

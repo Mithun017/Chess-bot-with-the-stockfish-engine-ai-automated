@@ -143,3 +143,77 @@ def test_ai_advisor_payload(monkeypatch):
     assert captured["auth"] == "Bearer nvapi-test"
     assert captured["body"]["model"] == "nvidia/nemotron-3.5-lightning-30b-a3b"
     assert "Nf3" in captured["body"]["messages"][1]["content"]
+
+
+def test_engine_strategy_and_elo():
+    import threading
+    from core.config import settings
+    from core.engine import connect, clamp_elo, play_elo, pick_strategy_line, Line
+
+    assert clamp_elo(None) is None
+    assert clamp_elo(100) == 200
+    assert clamp_elo(200) == 200
+    assert clamp_elo(1600) == 1600
+    assert clamp_elo(3200) == 3200
+    assert clamp_elo(4000) == 3200
+
+    # Queen sacrifice on f6 vs quiet move.
+    sac_board = chess.Board("r1bq1rk1/ppp2ppp/2n2n2/2bpp3/2B1P3/2NP1Q2/PPP2PPP/R1B1K2R w KQ - 0 1")
+    lines = [
+        Line((sac_board.parse_san("Bg5"),), 320, None, 14),
+        Line((sac_board.parse_san("Qxf6"),), 290, None, 14),
+        Line((sac_board.parse_san("h3"),), 110, None, 14),
+        Line((sac_board.parse_san("a3"),), 50, None, 14),
+    ]
+    best_ln, best_tag = pick_strategy_line(sac_board, lines, "best")
+    assert best_ln.pv[0] == sac_board.parse_san("Bg5") and best_tag == "Best Move"
+
+    sac_ln, sac_tag = pick_strategy_line(sac_board, lines, "sacrifice")
+    assert sac_ln.pv[0] == sac_board.parse_san("Qxf6") and sac_tag == "Winning Sacrifice"
+
+    dumb_ln, dumb_tag = pick_strategy_line(sac_board, lines, "dumb")
+    assert dumb_ln.pv[0] != sac_board.parse_san("Bg5") and dumb_tag == "Play Dumb"
+
+    cfg = settings()
+    engine = connect(cfg)
+    try:
+        for rating in (200, 1600, 3200, None):
+            elo_lines, dur = play_elo(engine, chess.Board(), 0.22, rating, threading.Event())
+            assert elo_lines and elo_lines[0].pv[0] in chess.Board().legal_moves
+            assert dur >= 0
+    finally:
+        engine.quit()
+
+
+def test_classify_all_move_categories():
+    from core.coach import MOVE_CATEGORIES, classify_move, empty_move_counts
+
+    counts = empty_move_counts()
+    assert tuple(counts.keys()) == MOVE_CATEGORIES and len(counts) == 10
+
+    start = chess.Board()
+    e4 = start.parse_san("e4")
+    a4 = start.parse_san("a4")
+    # Book opening move
+    assert classify_move(start, e4, e4, 25, None, 20, 25, None, is_sacrifice=False) == "book"
+
+    mid = chess.Board("r1bq1rk1/ppp2ppp/2n2n2/2bpp3/2B1P3/2NP1Q2/PPP2PPP/R1B1K2R w KQ - 0 9")
+    best_mv = mid.parse_san("Bg5")
+    alt_mv = mid.parse_san("h3")
+    sac_mv = mid.parse_san("Qxf6")
+    # Brilliant sacrifice only in non-crushing position
+    assert classify_move(mid, sac_mv, sac_mv, 320, None, 100, 320, None, is_sacrifice=True) == "brilliant"
+    # +10 / Mate-in-8 crushing endgame must NOT award a fake Brilliant
+    assert classify_move(mid, sac_mv, sac_mv, 1200, 8, 900, 1150, 9, is_sacrifice=True) != "brilliant"
+    # Great only-move (large Win% gap over 2nd choice)
+    assert classify_move(mid, best_mv, best_mv, 240, None, -20, 240, None, is_sacrifice=False) == "great"
+    # Best move (small Win% gap)
+    assert classify_move(mid, best_mv, best_mv, 120, None, 105, 120, None, is_sacrifice=False) == "best"
+    # Excellent / Good / Inaccuracy / Mistake / Blunder by Win% loss
+    assert classify_move(mid, alt_mv, best_mv, 120, None, 90, 108, None) == "excellent"
+    assert classify_move(mid, alt_mv, best_mv, 120, None, 90, 60, None) == "good"
+    assert classify_move(mid, alt_mv, best_mv, 120, None, 90, 25, None) == "inaccuracy"
+    assert classify_move(mid, alt_mv, best_mv, 120, None, 90, -100, None) == "mistake"
+    assert classify_move(mid, alt_mv, best_mv, 120, None, 90, -280, None) == "blunder"
+    # Missed win
+    assert classify_move(mid, alt_mv, best_mv, 450, None, 120, 20, None) == "miss"

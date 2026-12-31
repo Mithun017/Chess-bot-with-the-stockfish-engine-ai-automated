@@ -252,10 +252,10 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 9px;
-      padding: 8px 10px;
+      padding: 7px 10px;
       display: flex;
       flex-direction: column;
-      gap: 5px;
+      gap: 4px;
     }
 
     .kicker {
@@ -493,16 +493,16 @@
     .instruction {
       font-size: 14px;
       font-weight: 650;
-      line-height: 1.32;
-      height: 37px;
+      line-height: 1.3;
+      height: 32px;
       overflow: hidden;
     }
 
     .reason {
       font-size: 12.5px;
       color: var(--muted);
-      line-height: 1.3;
-      height: 33px;
+      line-height: 1.28;
+      height: 28px;
       overflow: hidden;
     }
 
@@ -510,24 +510,24 @@
       background: rgba(115, 214, 255, 0.06);
       border: 1px solid rgba(115, 214, 255, 0.22);
       border-radius: 7px;
-      padding: 6px 9px;
+      padding: 5px 8px;
       display: flex;
       flex-direction: column;
-      gap: 3px;
+      gap: 2px;
     }
 
     .ai-text {
       font-size: 12.5px;
       color: #dbeaf0;
-      line-height: 1.36;
-      height: 54px;
+      line-height: 1.32;
+      height: 46px;
       overflow-y: auto;
     }
 
     #last-text {
       font-size: 13px;
-      line-height: 1.32;
-      height: 35px;
+      line-height: 1.28;
+      height: 30px;
       overflow: hidden;
     }
 
@@ -561,6 +561,127 @@
       cursor: text;
       font-size: 11.5px;
       padding: 4px 7px;
+    }
+
+    .grade-strip {
+      display: grid;
+      grid-template-columns: repeat(10, minmax(0, 1fr));
+      gap: 3px;
+      height: 24px;
+      align-items: center;
+    }
+
+    .grade-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      height: 22px;
+      padding: 0 2px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      min-width: 0;
+      transition: border-color 0.15s, background 0.15s;
+    }
+
+    .grade-pill svg {
+      width: 13px;
+      height: 13px;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .grade-cnt {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--muted);
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .grade-pill.nonzero .grade-cnt {
+      color: var(--fg);
+    }
+
+    .grade-pill.recent {
+      border-color: var(--pill-color, var(--accent));
+      background: rgba(255, 255, 255, 0.06);
+    }
+
+    .strategy-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      height: 28px;
+    }
+
+    .strategy-seg {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .strategy-seg button {
+      padding: 4px 5px;
+      font-size: 11px;
+      white-space: nowrap;
+      flex: 1;
+    }
+
+    .strategy-seg button.active {
+      background: var(--accent-dim);
+      color: var(--accent);
+    }
+
+    .strategy-seg button#strat-dumb.active {
+      background: rgba(242, 185, 80, 0.16);
+      color: var(--orange);
+    }
+
+    .elo-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 5px;
+      height: 26px;
+      flex-shrink: 0;
+      cursor: pointer;
+    }
+
+    .elo-label {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      color: var(--muted);
+    }
+
+    .elo-select {
+      appearance: none;
+      -webkit-appearance: none;
+      background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath fill='%2393aab8' d='M0 0l4 5 4-5z'/%3E%3C/svg%3E") no-repeat right 1px center;
+      border: none;
+      color: var(--cyan);
+      font-size: 11px;
+      font-weight: 700;
+      outline: none;
+      cursor: pointer;
+      font-family: inherit;
+      padding: 0 11px 0 2px;
+      min-width: 40px;
+      text-align: center;
+    }
+
+    .elo-select option {
+      background: #131c24;
+      color: #e8f1f5;
+    }
+
+    .elo-select:focus {
+      color: var(--fg);
     }
 
     .footer {
@@ -631,7 +752,7 @@
           </svg>
         </div>
         <div class="move-info">
-          <div class="kicker">BEST MOVE (100% STOCKFISH)</div>
+          <div id="move-kicker" class="kicker">MAX · 100% STOCKFISH</div>
           <div class="best-san-row">
             <span id="best-piece" class="best-piece" style="display:none"></span>
             <span id="best-san" class="san">—</span>
@@ -647,7 +768,36 @@
       </div>
 
       <div id="best-instruction" class="instruction">Waiting for board position…</div>
-      <div id="best-reason" class="reason"></div>
+      <div id="grade-strip" class="grade-strip" aria-label="Match Move Classification Counts"></div>
+      <div class="strategy-row">
+        <div class="segmented strategy-seg" role="group" aria-label="Move Strategy">
+          <button id="strat-best" class="active" title="100% winning Stockfish move">Best Move</button>
+          <button id="strat-sac" title="Strongest winning tactical sacrifice">Sacrifice</button>
+          <button id="strat-dumb" title="Play inaccurate moves for 2 turns, then return to Best Move">Play Dumb</button>
+        </div>
+        <label class="elo-pill" title="Target ELO (200-3200) or Max for 100% brilliant moves">
+          <span class="elo-label">ELO</span>
+          <select id="elo-select" class="elo-select" aria-label="Target ELO">
+            <option value="200">200</option>
+            <option value="400">400</option>
+            <option value="600">600</option>
+            <option value="800">800</option>
+            <option value="1000">1000</option>
+            <option value="1200">1200</option>
+            <option value="1400">1400</option>
+            <option value="1600">1600</option>
+            <option value="1800">1800</option>
+            <option value="2000">2000</option>
+            <option value="2200">2200</option>
+            <option value="2400">2400</option>
+            <option value="2600">2600</option>
+            <option value="2800">2800</option>
+            <option value="3000">3000</option>
+            <option value="3200">3200</option>
+            <option value="max" selected>Max</option>
+          </select>
+        </label>
+      </div>
 
       <div class="ai-box">
         <div class="kicker" style="color:var(--cyan)">NVIDIA AI COACH</div>
@@ -752,6 +902,74 @@
         purple: "#cf9bff",
         gray: "#93aab8",
       };
+      const GRADE_META = [
+        {
+          key: "brilliant", label: "Brilliant (!!)", color: "#1baca6",
+          icon: `<text x="12" y="16.2" text-anchor="middle" fill="#fff" font-size="13.5" font-weight="900" font-family="Segoe UI,Arial,sans-serif">!!</text>`
+        },
+        {
+          key: "great", label: "Great Move (!)", color: "#5c8bb0",
+          icon: `<text x="12" y="16.4" text-anchor="middle" fill="#fff" font-size="14.5" font-weight="900" font-family="Segoe UI,Arial,sans-serif">!</text>`
+        },
+        {
+          key: "best", label: "Best Move (★)", color: "#81b64c",
+          icon: `<polygon points="12,4.5 14.3,9.3 19.6,10 15.8,13.7 16.7,19 12,16.5 7.3,19 8.2,13.7 4.4,10 9.7,9.3" fill="#fff"/>`
+        },
+        {
+          key: "excellent", label: "Excellent", color: "#96bc4b",
+          icon: `<path d="M8.5 11.2h-2c-.5 0-.9.4-.9.9v5.2c0 .5.4.9.9.9h2v-7zm1.5 7h5c.8 0 1.4-.5 1.6-1.2l1-3.8c.2-.8-.4-1.6-1.2-1.6h-3.1l.5-2.7c.1-.5-.1-1-.6-1.3-.3-.2-.7-.2-1 .1L10 11.4v6.8z" fill="#fff"/>`
+        },
+        {
+          key: "good", label: "Good", color: "#7d996c",
+          icon: `<path d="M6.8 12.6l3.3 3.3 7.1-7.2" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>`
+        },
+        {
+          key: "book", label: "Book", color: "#a88865",
+          icon: `<path d="M5.5 7.2c2.1 0 4.3.7 6.5 2 2.2-1.3 4.4-2 6.5-2v9.4c-2.1 0-4.3.7-6.5 2-2.2-1.3-4.4-2-6.5-2V7.2zm6.5 2v9.4" fill="#fff" stroke="#a88865" stroke-width="1"/>`
+        },
+        {
+          key: "inaccuracy", label: "Inaccuracy (?!)", color: "#f0c15c",
+          icon: `<text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="900" font-family="Segoe UI,Arial,sans-serif">?!</text>`
+        },
+        {
+          key: "mistake", label: "Mistake (?)", color: "#e6912c",
+          icon: `<text x="12" y="16.4" text-anchor="middle" fill="#fff" font-size="14" font-weight="900" font-family="Segoe UI,Arial,sans-serif">?</text>`
+        },
+        {
+          key: "miss", label: "Miss (✕)", color: "#ff7769",
+          icon: `<path d="M7.6 7.6l8.8 8.8M16.4 7.6l-8.8 8.8" stroke="#fff" stroke-width="2.6" stroke-linecap="round"/>`
+        },
+        {
+          key: "blunder", label: "Blunder (??)", color: "#ca3431",
+          icon: `<text x="12" y="16" text-anchor="middle" fill="#fff" font-size="12" font-weight="900" font-family="Segoe UI,Arial,sans-serif">??</text>`
+        },
+      ];
+
+      function initGradeStrip() {
+        const strip = document.getElementById("grade-strip");
+        strip.innerHTML = GRADE_META.map(g => (
+          `<div class="grade-pill" data-cat="${g.key}" title="${g.label}: 0" style="--pill-color:${g.color}">` +
+          `<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="${g.color}"/>${g.icon}</svg>` +
+          `<span class="grade-cnt" id="cnt-${g.key}">0</span>` +
+          `</div>`
+        )).join("");
+      }
+
+      function renderMoveCounts(s) {
+        const counts = s.move_counts || {};
+        const recent = s.last_grade ? s.last_grade.category : null;
+        for (const g of GRADE_META) {
+          const val = Number(counts[g.key] || 0);
+          const cntEl = document.getElementById(`cnt-${g.key}`);
+          if (cntEl) cntEl.textContent = String(val);
+          const pill = cntEl ? cntEl.parentElement : null;
+          if (pill) {
+            pill.classList.toggle("nonzero", val > 0);
+            pill.classList.toggle("recent", recent === g.key);
+            pill.title = `${g.label}: ${val}`;
+          }
+        }
+      }
 
       let lastSeq = -1;
       let currentState = null;
@@ -870,6 +1088,22 @@
         currentState = s;
         setText("engine-status", s.engine_status || "Stockfish 19 connected");
         document.getElementById("mode-live").classList.toggle("active", s.mode === "live");
+        const strat = s.strategy || "best";
+        document.getElementById("strat-best").classList.toggle("active", strat === "best");
+        document.getElementById("strat-sac").classList.toggle("active", strat === "sacrifice");
+        const dumbBtn = document.getElementById("strat-dumb");
+        dumbBtn.classList.toggle("active", strat === "dumb");
+        dumbBtn.textContent = (strat === "dumb" && s.dumb_left > 0) ? `Play Dumb (${s.dumb_left})` : "Play Dumb";
+        const eloSelect = document.getElementById("elo-select");
+        if (eloSelect) {
+          eloSelect.value = s.elo ? String(s.elo) : "max";
+        }
+        const kickerText = strat === "dumb"
+          ? `PLAY DUMB (${s.dumb_left || 2} LEFT)`
+          : (strat === "sacrifice"
+            ? "BEST SACRIFICE (WINNING LINE)"
+            : (s.elo ? `ELO ${s.elo} · CALIBRATED MOVE` : "MAX · 100% BRILLIANT STOCKFISH"));
+        setText("move-kicker", kickerText);
         document.getElementById("mode-local").classList.toggle("active", s.mode === "local");
         document.getElementById("side-white").classList.toggle("active", s.your_side === "white");
         document.getElementById("side-black").classList.toggle("active", s.your_side === "black");
@@ -902,7 +1136,6 @@
           setText("best-eval", best.eval_text);
           document.getElementById("eval-bar").style.width = `${best.bar_pct}%`;
           setText("best-instruction", best.instruction);
-          setText("best-reason", best.reason || (best.pv_san ? `Line: ${best.pv_san}` : ""));
           setText("ai-advice", s.ai_loading ? "Thinking in plain English…" : (best.ai_advice || best.reason || "Follow Stockfish's best move cleanly."));
           setText("footer-left", `Depth ${best.depth} · ${best.duration}s`);
         } else {
@@ -913,7 +1146,6 @@
           setText("best-eval", "—");
           document.getElementById("eval-bar").style.width = "50%";
           setText("best-instruction", s.error || (s.mode === "live" ? "Focus Chess.com to sync automatically." : "Click a piece on the board to make a move."));
-          setText("best-reason", "");
           setText("ai-advice", s.ai_loading ? "Thinking in plain English…" : "Plain-English move explanation appears here.");
           setText("footer-left", "Depth —");
         }
@@ -921,7 +1153,7 @@
         const badgeEl = document.getElementById("analyzing-badge");
         const badge = s.analyzing ? "Updating…" : (best && best.stale ? "Opponent turn" : (best ? (best.badge || "Ready") : "Standby"));
         setText("analyzing-badge", badge);
-        badgeEl.classList.toggle("brilliant", Boolean(best && !best.stale && (best.badge === "Brilliant Sacrifice" || best.badge === "Forced Mate" || best.badge === "Checkmate")));
+        badgeEl.classList.toggle("brilliant", Boolean(best && !best.stale && (best.badge === "Winning Sacrifice" || best.badge === "Brilliant Sacrifice" || best.badge === "Forced Mate" || best.badge === "Checkmate")));
 
         if (s.last_move) {
           setText("last-title", s.last_move.by_opponent ? "OPPONENT'S LAST MOVE" : "LAST MOVE");
@@ -946,6 +1178,7 @@
         document.getElementById("sandbox-actions").style.display = s.mode === "local" ? "flex" : "none";
         document.getElementById("btn-play-best").disabled = !(s.mode === "local" && best && !best.stale && !s.game_over);
         document.getElementById("btn-undo").disabled = !(s.mode === "local" && (s.moves || []).length > 0);
+        renderMoveCounts(s);
       }
 
       async function api(url, body = null) {
@@ -1038,6 +1271,12 @@
       });
       document.getElementById("mode-live").addEventListener("click", () => api("/api/mode", { mode: "live" }));
       document.getElementById("mode-local").addEventListener("click", () => api("/api/mode", { mode: "local" }));
+      document.getElementById("strat-best").addEventListener("click", () => api("/api/strategy", { strategy: "best" }));
+      document.getElementById("strat-sac").addEventListener("click", () => api("/api/strategy", { strategy: "sacrifice" }));
+      document.getElementById("strat-dumb").addEventListener("click", () => api("/api/strategy", { strategy: "dumb" }));
+      document.getElementById("elo-select").addEventListener("change", (e) => {
+        api("/api/elo", { elo: e.target.value || "max" });
+      });
       document.getElementById("open-app").addEventListener("click", () => api("/api/open_chess", { target: "desktop" }));
       document.getElementById("open-web").addEventListener("click", () => api("/api/open_chess", { target: "web" }));
       document.getElementById("side-white").addEventListener("click", () => api("/api/side", { white: true }));
@@ -1080,6 +1319,7 @@
           setTimeout(poll, 50);
         }
       }
+      initGradeStrip();
       poll();
     })();
   </script>

@@ -1,6 +1,7 @@
 """Zero-flicker local HTTP server + threaded Stockfish/OCR/AI coordinator."""
 from __future__ import annotations
 
+from collections import deque
 import json
 import logging
 import mimetypes
@@ -33,6 +34,17 @@ class ChessBridgeService:
         self.white = bool(white)
         self.board = chess.Board()
         self.speed = self.cfg.get("mode", "Fast")
+        self.strategy = "best"
+        self.dumb_left = 0
+        self.dumb_turn_key = None
+        self.elo = None
+        self.move_counts = coach.empty_move_counts()
+        self.last_grade = None
+        self._grade_history = []
+        self._graded_plies = set()
+        self._grade_queue = deque()
+        self._live_synced = False
+        self._ply_cursor = 0
         self.engine_status = "Starting Stockfish…"
         self.status_text = "Ready" if self.mode == "local" else "Checking Chess.com…"
         self.status_kind = "green" if self.mode == "local" else "yellow"
@@ -52,6 +64,7 @@ class ChessBridgeService:
         self._closed = False
         self._engine = None
         self._engine_gen = 0
+        self._match_gen = 0
         self._ai_gen = 0
         self._engine_cv = threading.Condition()
         self._engine_job = None
@@ -138,10 +151,104 @@ class ChessBridgeService:
                 "best": dict(self.best_data) if self.best_data else None,
                 "outlook": dict(self.outlook_data),
                 "speed": self.speed,
+                "strategy": self.strategy,
+                "dumb_left": self.dumb_left,
+                "elo": self.elo,
+                "move_counts": dict(self.move_counts),
+                "last_grade": dict(self.last_grade) if self.last_grade else None,
                 "moves": moves_san[-40:],
                 "hwnd_title": self.hwnd_title,
                 "error": self.error_text,
             }
+
+    def _reset_match_stats(self):
+        self._match_gen += 1
+        self.move_counts = coach.empty_move_counts()
+        self.last_grade = None
+        self._grade_history = []
+        self._graded_plies = set()
+        self._grade_queue.clear()
+        self._ply_cursor = 0
+
+    def _enqueue_move(self, cur_board, mv, ply, pov):
+        if ply in self._graded_plies:
+            return
+        if any(item[2] == ply for item in self._grade_queue):
+            return
+        after_b = cur_board.copy(stack=False)
+        after_b.push(mv)
+        self._grade_queue.append((cur_board.copy(stack=False), mv, ply, pov, after_b))
+
+    def _record_player_move(self, prev_board, next_board, pov, initial_sync=False):
+        prev_len = len(prev_board.move_stack)
+        next_len = len(next_board.move_stack)
+
+        # Detect genuine brand-new game start from the opening position (not OCR empty move_stack fallback).
+        is_starting_pos = next_board.board_fen() == chess.STARTING_BOARD_FEN
+        is_opening_ply = (
+            next_len in (1, 2)
+            and next_board.root().board_fen() == chess.STARTING_BOARD_FEN
+            and self._ply_cursor >= 4
+        )
+        if not initial_sync and ((is_starting_pos and prev_board.board_fen() != chess.STARTING_BOARD_FEN) or is_opening_ply):
+            self._reset_match_stats()
+
+        # First live position synced (e.g. joining mid-game at Move 49): establish baseline cleanly without counting prior moves.
+        if initial_sync:
+            self._ply_cursor = next_len
+            if next_len in (1, 2) and prev_len == 0 and prev_board.board_fen() == chess.STARTING_BOARD_FEN:
+                cur = chess.Board()
+                for i, mv in enumerate(next_board.move_stack, start=1):
+                    if cur.turn == pov and mv in cur.legal_moves:
+                        self._enqueue_move(cur, mv, i, pov)
+                    cur.push(mv)
+            return
+
+        # Case 1: Full move history extends previous board (+1, +2 bot fast reply, +3, +4...).
+        if next_len > prev_len and next_board.move_stack[:prev_len] == prev_board.move_stack:
+            cur = prev_board.copy()
+            for idx in range(prev_len, next_len):
+                mv = next_board.move_stack[idx]
+                ply = idx + 1
+                self._ply_cursor = max(self._ply_cursor, ply)
+                if cur.turn == pov and mv in cur.legal_moves:
+                    self._enqueue_move(cur, mv, ply, pov)
+                cur.push(mv)
+            return
+
+        # Case 2: Tracked by FrameTracker or OCR step without matching move_stack (e.g., OCR-seeded mid-game board).
+        if next_board.board_fen() != prev_board.board_fen():
+            steps = None
+            if next_len > 0:
+                # Re-verify if single or two-ply delta shares move tail
+                tail = list(next_board.move_stack[-min(4, next_len):])
+                cur = prev_board.copy(stack=False)
+                valid_tail = []
+                for idx_start in range(len(tail)):
+                    cur_try = prev_board.copy(stack=False)
+                    ok = True
+                    for m in tail[idx_start:]:
+                        if m in cur_try.legal_moves:
+                            cur_try.push(m)
+                        else:
+                            ok = False
+                            break
+                    if ok and cur_try.board_fen() == next_board.board_fen():
+                        valid_tail = tail[idx_start:]
+                        break
+                if valid_tail:
+                    steps = valid_tail
+            if not steps:
+                from core.ocr import step_by_ocr
+                steps = step_by_ocr(prev_board, next_board.board_fen())
+            if steps:
+                cur = prev_board.copy(stack=False)
+                for mv in steps:
+                    self._ply_cursor += 1
+                    ply = self._ply_cursor
+                    if cur.turn == pov and mv in cur.legal_moves:
+                        self._enqueue_move(cur, mv, ply, pov)
+                    cur.push(mv)
 
     def _submit_analysis(self):
         with self.lock:
@@ -166,16 +273,48 @@ class ChessBridgeService:
                 self.status_kind = "purple" if b.is_checkmate() else "blue"
                 if self.best_data:
                     self.best_data["stale"] = True
+                has_grades = bool(self._grade_queue)
                 self._bump()
+                if not has_grades:
+                    return
+                strat = self.strategy
+                dumb_left = self.dumb_left
+                target_elo = self.elo
+                with self._engine_cv:
+                    self._engine_cancel.set()
+                    self._engine_cancel = threading.Event()
+                    self._engine_job = (token, b, pov, False, "Fast", False, strat, dumb_left, target_elo, self._engine_cancel, True)
+                    self._engine_cv.notify()
                 return
 
             if self.mode == "live" and not self.verified:
                 self.analyzing = False
                 self.ai_loading = False
+                if not self._grade_queue:
+                    self._bump()
+                    return
                 self._bump()
+                with self._engine_cv:
+                    self._engine_cancel.set()
+                    self._engine_cancel = threading.Event()
+                    self._engine_job = (token, b, pov, False, "Fast", False, self.strategy, self.dumb_left, self.elo, self._engine_cancel, True)
+                    self._engine_cv.notify()
                 return
 
             your_turn = (self.mode == "local") or (b.turn == pov)
+            if self.strategy == "dumb" and your_turn:
+                turn_key = (b.board_fen(), b.turn)
+                if self.dumb_turn_key is None:
+                    self.dumb_turn_key = turn_key
+                elif turn_key != self.dumb_turn_key:
+                    self.dumb_turn_key = turn_key
+                    self.dumb_left = max(0, self.dumb_left - 1)
+                    if self.dumb_left == 0:
+                        self.strategy = "best"
+                        self.dumb_turn_key = None
+            strat = self.strategy
+            dumb_left = self.dumb_left
+            target_elo = self.elo
             mode_profile = self.speed if your_turn else "Fast"
             if your_turn:
                 self.status_text = "King in check · Analyzing…" if b.is_check() else "Your turn · Analyzing…"
@@ -194,8 +333,85 @@ class ChessBridgeService:
             self._engine_cancel.set()
             self._engine_cancel = threading.Event()
             # Fast instant pass first (single-PV max speed), followed by Deep Stockfish refinement on your turn.
-            self._engine_job = (token, b, pov, your_turn, mode_profile, False, self._engine_cancel)
+            self._engine_job = (token, b, pov, your_turn, mode_profile, False, strat, dumb_left, target_elo, self._engine_cancel, False)
             self._engine_cv.notify()
+
+    def _run_strategy_search(self, board, your_turn, profile, strat, target_elo, flag):
+        if your_turn and strat == "dumb":
+            count = min(16, max(1, board.legal_moves.count()))
+            lines, duration = engine.analyse(self._engine, board, 0.32, min(10, self.cfg["depth"]), flag, count=count)
+            best, strat_label = engine.pick_strategy_line(board, lines, "dumb")
+            return best, duration, strat_label
+        if your_turn and strat == "sacrifice":
+            count = min(8, max(1, board.legal_moves.count()))
+            lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=count)
+            best, strat_label = engine.pick_strategy_line(board, lines, "sacrifice")
+            return best, duration, strat_label
+        if your_turn and target_elo is not None:
+            secs = 0.30 if profile == "Fast" else 0.55
+            lines, duration = engine.play_elo(self._engine, board, secs, target_elo, flag)
+            if not lines:
+                return None, duration, f"ELO {target_elo}"
+            return lines[0], duration, f"ELO {target_elo}"
+        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=1)
+        return lines[0], duration, "Best Move"
+
+    def _drain_grade_queue(self, current_board, current_cp, current_mate, current_pv, used_full):
+        idle_flag = threading.Event()
+        while not self._closed:
+            with self.lock:
+                if not self._grade_queue:
+                    return
+                match_gen = self._match_gen
+                prev_b, mv, ply, pov, after_b = self._grade_queue[0]
+            engine.set_strength(self._engine, None)
+            pre_count = min(2, max(1, prev_b.legal_moves.count()))
+            pre_lines, _ = engine.analyse(self._engine, prev_b, 0.22, 13, idle_flag, count=pre_count)
+            if not pre_lines:
+                with self.lock:
+                    if self._grade_queue and self._grade_queue[0][2] == ply:
+                        self._grade_queue.popleft()
+                continue
+            top = pre_lines[0]
+            second_cp = pre_lines[1].cp if len(pre_lines) >= 2 else None
+            second_mate = pre_lines[1].mate if len(pre_lines) >= 2 else None
+
+            if after_b.is_checkmate():
+                after_cp, after_mate, after_pv = 100000, 0, ()
+            elif after_b.is_stalemate() or after_b.is_insufficient_material():
+                after_cp, after_mate, after_pv = 0, None, ()
+            elif used_full and current_board is not None and after_b.board_fen() == current_board.board_fen() and current_cp is not None:
+                after_cp, after_mate, after_pv = current_cp, current_mate, current_pv
+            else:
+                post_lines, _ = engine.analyse(self._engine, after_b, 0.18, 12, idle_flag, count=1)
+                if not post_lines:
+                    after_cp, after_mate, after_pv = top.cp, top.mate, ()
+                else:
+                    sign = 1 if pov == after_b.turn else -1
+                    after_cp = post_lines[0].cp * sign
+                    after_mate = post_lines[0].mate * sign if post_lines[0].mate is not None else None
+                    after_pv = post_lines[0].pv
+
+            reply = after_pv[0] if after_pv else None
+            is_sac = engine.is_sacrifice(prev_b, mv, reply)
+            cat = coach.classify_move(
+                prev_b, mv, top.pv[0], top.cp, top.mate, second_cp, after_cp, after_mate,
+                is_sacrifice=is_sac, second_mate=second_mate,
+            )
+            san = prev_b.san(mv)
+            with self.lock:
+                if match_gen != self._match_gen:
+                    continue
+                if self._grade_queue and self._grade_queue[0][2] == ply:
+                    self._grade_queue.popleft()
+                if self.mode == "local" and ply > len(self.board.move_stack):
+                    continue
+                if ply not in self._graded_plies:
+                    self._graded_plies.add(ply)
+                    self._grade_history.append((ply, san, cat))
+                    self.move_counts[cat] = self.move_counts.get(cat, 0) + 1
+                    self.last_grade = {"ply": ply, "san": san, "category": cat}
+                    self._bump()
 
     def _engine_loop(self):
         try:
@@ -204,7 +420,7 @@ class ChessBridgeService:
                     self._engine_cv.wait_for(lambda: self._engine_job is not None or self._closed)
                     if self._closed:
                         return
-                    token, board, pov, your_turn, profile, is_refine, flag = self._engine_job
+                    token, board, pov, your_turn, profile, is_refine, strat, dumb_left, target_elo, flag, grade_only = self._engine_job
                     self._engine_job = None
                 try:
                     if self._engine is None:
@@ -214,23 +430,35 @@ class ChessBridgeService:
                             self._bump()
                     if flag.is_set():
                         continue
+                    if grade_only:
+                        self._drain_grade_queue(board, None, None, (), False)
+                        continue
                     try:
-                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=1)
+                        best, duration, strat_label = self._run_strategy_search(
+                            board, your_turn, profile, strat, target_elo, flag
+                        )
                     except Exception:
                         if flag.is_set():
                             continue
                         self._disconnect_engine()
                         self._engine = engine.connect(self.cfg)
-                        lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=1)
-                    if flag.is_set() or not lines:
+                        best, duration, strat_label = self._run_strategy_search(
+                            board, your_turn, profile, strat, target_elo, flag
+                        )
+                    if flag.is_set() or best is None:
                         continue
-                    best = lines[0]
                     mv = best.pv[0]
                     sign = 1 if pov == board.turn else -1
                     cp = best.cp * sign
                     mate = best.mate * sign if best.mate is not None else None
                     tag, why = coach.insight(board, best.pv)
                     badge = coach.tactical_badge(board, mv, best.cp, best.mate)
+                    if your_turn and strat == "dumb":
+                        badge = f"Play Dumb ({dumb_left} left)"
+                    elif your_turn and strat == "sacrifice" and strat_label == "Winning Sacrifice":
+                        badge = "Winning Sacrifice"
+                    elif your_turn and target_elo is not None and badge in ("", "Best Move"):
+                        badge = f"ELO {target_elo}"
                     outlook = self._build_outlook(board, pov, cp, mate, best.wdl, pov == board.turn)
 
                     ai_req = None
@@ -265,22 +493,34 @@ class ChessBridgeService:
                                 "pv_san": board.variation_san(best.pv[:5]),
                                 "stale": False,
                             }
-                            if mate:
+                            if strat == "dumb":
+                                self.status_text = f"Your turn · Play Dumb ({dumb_left} left)"
+                                self.status_kind = "orange"
+                            elif mate:
                                 self.status_text = coach.evaluation(cp, mate)
                                 self.status_kind = "purple"
                             elif board.is_check():
                                 self.status_text = f"{coach.side(board.turn)} in check"
                                 self.status_kind = "red"
-                            elif badge in ("Brilliant Sacrifice", "Fork", "Pin", "Loose piece"):
+                            elif badge == "Winning Sacrifice" or badge in ("Brilliant Sacrifice", "Fork", "Pin", "Loose piece"):
                                 self.status_text = f"{badge} · {best.depth} ply"
                                 self.status_kind = "orange"
+                            elif target_elo is not None:
+                                self.status_text = f"Your turn · ELO {target_elo} Mode"
+                                self.status_kind = "green"
                             else:
-                                self.status_text = "Your turn · Stockfish Best Move"
+                                self.status_text = "Your turn · Max 100% Stockfish"
                                 self.status_kind = "green"
                             if not existing_ai:
                                 self._ai_gen += 1
                                 ai_req = (token, self._ai_gen, board.copy(), best)
-                            should_refine = (not is_refine and profile == "Fast" and best.mate is None)
+                            should_refine = (
+                                not is_refine
+                                and profile == "Fast"
+                                and best.mate is None
+                                and strat == "best"
+                                and target_elo is None
+                            )
                         else:
                             if self.best_data:
                                 self.best_data["stale"] = True
@@ -292,10 +532,19 @@ class ChessBridgeService:
                         with self._ai_cv:
                             self._ai_job = ai_req
                             self._ai_cv.notify()
+                    if not is_refine:
+                        used_full = (not your_turn) or (strat == "best" and target_elo is None)
+                        self._drain_grade_queue(
+                            board,
+                            cp if used_full else None,
+                            mate if used_full else None,
+                            best.pv if used_full else (),
+                            used_full,
+                        )
                     if should_refine and not flag.is_set() and not self._closed:
                         with self._engine_cv:
                             if self._engine_job is None and token == self._engine_gen:
-                                self._engine_job = (token, board, pov, your_turn, "Balanced", True, flag)
+                                self._engine_job = (token, board, pov, your_turn, "Deep", True, strat, dumb_left, target_elo, flag, False)
                                 self._engine_cv.notify()
                 except Exception as exc:
                     logging.warning("Engine worker error: %s", exc)
@@ -411,6 +660,9 @@ class ChessBridgeService:
                             self.white = eff_white
                             if detected:
                                 self.source = detected
+                            first_sync = not self._live_synced
+                            self._live_synced = True
+                            self._record_player_move(self.board, board, eff_white, initial_sync=first_sync)
                             self.board = board
                         self._submit_analysis()
                     else:
@@ -420,6 +672,19 @@ class ChessBridgeService:
                 except Exception as exc:
                     misses += 1
                     note = str(exc) if isinstance(exc, ValueError) else "Waiting for Chess.com board to appear."
+                    if note.startswith("Game finished") and prev_board is not None and not prev_board.is_game_over():
+                        try:
+                            final_b = external.sync_finished_moves(hwnd, prev_board, last_white)
+                        except Exception:
+                            final_b = None
+                        if final_b is not None:
+                            prev_board = final_b
+                            with self.lock:
+                                if gen != self._monitor_gen or self.mode != "live":
+                                    return
+                                self._record_player_move(self.board, final_b, last_white, initial_sync=False)
+                                self.board = final_b
+                            self._submit_analysis()
                     if stable_key is None or misses >= 4:
                         stable_key = None
                         recognizer = tracker = None
@@ -449,11 +714,13 @@ class ChessBridgeService:
             if mode == "local":
                 self._stop_monitor()
                 self.verified = False
+                self._live_synced = False
                 self.best_data = None
                 self.status_text = "Sandbox simulator ready"
                 self.status_kind = "green"
             else:
                 self.verified = False
+                self._live_synced = False
                 self.status_text = "Checking Chess.com…"
                 self.status_kind = "yellow"
                 self._start_monitor()
@@ -498,7 +765,9 @@ class ChessBridgeService:
                     mv = promo_mv
                 else:
                     raise ValueError(f"Illegal move: {mv.uci()}")
+            prev_board = self.board.copy()
             self.board.push(mv)
+            self._record_player_move(prev_board, self.board, self.white)
         self._submit_analysis()
         return self.state()
 
@@ -512,6 +781,43 @@ class ChessBridgeService:
                 self._stop_monitor()
             self.board = b
             self.best_data = None
+            self._reset_match_stats()
+            self.error_text = ""
+        self._submit_analysis()
+        return self.state()
+
+    def set_strategy(self, strategy):
+        kind = str(strategy or "best").strip().lower()
+        if kind not in ("best", "sacrifice", "dumb"):
+            kind = "best"
+        with self.lock:
+            self.strategy = kind
+            if kind == "dumb":
+                self.dumb_left = 2
+                self.dumb_turn_key = None
+            else:
+                self.dumb_left = 0
+                self.dumb_turn_key = None
+            self.best_data = None
+            self.error_text = ""
+        self._submit_analysis()
+        return self.state()
+
+    def set_elo(self, value):
+        raw = "" if value is None else str(value).strip().lower()
+        if raw in ("", "max", "full", "unlimited"):
+            target = None
+        else:
+            try:
+                target = engine.clamp_elo(int(raw))
+            except ValueError as exc:
+                raise ValueError(f"Enter ELO {engine.ELO_MIN}–{engine.ELO_MAX} or Max.") from exc
+        with self.lock:
+            self.elo = target
+            self.strategy = "best"
+            self.dumb_left = 0
+            self.dumb_turn_key = None
+            self.best_data = None
             self.error_text = ""
         self._submit_analysis()
         return self.state()
@@ -521,6 +827,19 @@ class ChessBridgeService:
             if self.mode == "local" and self.board.move_stack:
                 self.board.pop()
                 self.best_data = None
+                cur_len = len(self.board.move_stack)
+                self._ply_cursor = cur_len
+                while self._grade_queue and self._grade_queue[-1][2] > cur_len:
+                    self._grade_queue.pop()
+                self._grade_history = [g for g in self._grade_history if g[0] <= cur_len]
+                self.move_counts = coach.empty_move_counts()
+                self._graded_plies = {g[0] for g in self._grade_history}
+                for _, _, cat in self._grade_history:
+                    self.move_counts[cat] = self.move_counts.get(cat, 0) + 1
+                self.last_grade = (
+                    {"ply": self._grade_history[-1][0], "san": self._grade_history[-1][1], "category": self._grade_history[-1][2]}
+                    if self._grade_history else None
+                )
         self._submit_analysis()
         return self.state()
 
@@ -530,6 +849,10 @@ class ChessBridgeService:
             self.mode = "local"
             self.board = chess.Board()
             self.best_data = None
+            self.dumb_turn_key = None
+            if self.strategy == "dumb":
+                self.dumb_left = 2
+            self._reset_match_stats()
             self.error_text = ""
         self._submit_analysis()
         return self.state()
@@ -541,6 +864,7 @@ class ChessBridgeService:
             self.error_text = ""
             if self.mode == "live":
                 self.verified = False
+                self._live_synced = False
                 self.status_text = "Refreshing Chess.com sync…"
                 self.status_kind = "yellow"
                 self._start_monitor()
@@ -613,6 +937,10 @@ def _make_handler(service: ChessBridgeService):
                     self._send_json(service.refresh())
                 elif path == "/api/mode":
                     self._send_json(service.set_mode(body.get("mode", "live")))
+                elif path == "/api/strategy":
+                    self._send_json(service.set_strategy(body.get("strategy", "best")))
+                elif path == "/api/elo":
+                    self._send_json(service.set_elo(body.get("elo")))
                 elif path == "/api/side":
                     self._send_json(service.set_side(bool(body.get("white", True))))
                 elif path == "/api/speed":
