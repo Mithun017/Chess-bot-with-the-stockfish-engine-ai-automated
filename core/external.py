@@ -517,9 +517,33 @@ def _warn_uia_once(exc):
 
 
 def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, tracker=None, force_sync=False):
-    from core.access import browser_document, clear_board_cache, read_nodes
+    from core.access import (
+        browser_document,
+        cached_window_board_rect,
+        clear_board_cache,
+        read_nodes,
+        set_cached_window_board_rect,
+    )
     from core.ocr import board_from_ocr, read_board, step_by_ocr
-    from core.vision import FrameTracker, Uncertain, detect_orientation, transition_any
+    from core.vision import FrameTracker, Uncertain, detect_orientation
+
+    # Fast 50ms pixel-only pass between full UIA/OCR syncs when FrameTracker is already locked on.
+    if not force_sync and prev is not None and tracker is not None:
+        fast_rect = cached_window_board_rect(hwnd)
+        if fast_rect is not None:
+            fast_frame = _grab_board(fast_rect)
+            if fast_frame is not None and fast_frame.shape[:2] == tracker.shape:
+                if tracker.white != white:
+                    tracker.sync(fast_frame, white, prev)
+                try:
+                    step = tracker.step(fast_frame)
+                    if step:
+                        return tracker.board.copy(), kind, white, recognizer, tracker
+                    return prev, kind, white, recognizer, tracker
+                except Uncertain:
+                    clear_board_cache()
+                    tracker = None
+
     if force_sync:
         clear_board_cache()
     client, doc, exe, url, title = browser_document(hwnd)
@@ -532,6 +556,7 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
     detected = page_type(exe, url, title)
     target = kind or detected
     _validate_page_controls(exe, url, title, rows, target)
+    set_cached_window_board_rect(hwnd, title, board_rect)
     frame = _grab_board(board_rect)
     def frame_fn():
         return frame
@@ -552,28 +577,23 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             _warn_uia_once(f"OCR skipped: {exc}")
             return None
 
-    def _verify_against_ocr(candidate, prev_board=None):
+    def _sync_orientation_and_advance(candidate):
+        nonlocal effective_white
         ocr = _run_ocr()
-        if ocr is None or ocr.board_conf < 0.72:
-            return candidate, effective_white
-        eff_w = (not ocr.flipped) if ocr.flipped is not None else effective_white
-        if ocr.board_fen == candidate.board_fen():
-            return candidate, eff_w
-        turn_hint = "w" if candidate.turn == chess.WHITE else "b"
-        ocr_b = board_from_ocr(ocr, fallback_white=eff_w, fallback_turn=turn_hint)
-        if ocr_b is None:
-            return candidate, eff_w
-        confirm = _run_ocr()
-        if confirm is not None and confirm.board_fen == ocr.board_fen and confirm.board_fen != candidate.board_fen():
-            if prev_board is not None:
-                steps = step_by_ocr(prev_board, confirm.board_fen)
+        if ocr is not None and ocr.board_conf >= 0.72:
+            if ocr.flipped is not None:
+                effective_white = not ocr.flipped
+            # Advance UIA only if OCR shows a valid 1-2 move continuation strictly ahead of UIA.
+            if ocr.board_fen != candidate.board_fen():
+                steps = step_by_ocr(candidate, ocr.board_fen)
                 if steps:
-                    nxt = prev_board.copy()
-                    for m in steps:
-                        nxt.push(m)
-                    return nxt, eff_w
-            return ocr_b, eff_w
-        return candidate, eff_w
+                    confirm = _run_ocr()
+                    if confirm is not None and confirm.board_fen == ocr.board_fen:
+                        nxt = candidate.copy()
+                        for m in steps:
+                            nxt.push(m)
+                        return nxt, effective_white
+        return candidate, effective_white
 
     # Initial connection / Refresh / Recovery: combine UIA and 2D Chess OCR.
     if prev is None or tracker is None:
@@ -583,7 +603,7 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
         except ValueError as exc:
             _warn_uia_once(exc)
         if seed is not None:
-            seed, effective_white = _verify_against_ocr(seed)
+            seed, effective_white = _sync_orientation_and_advance(seed)
             if frame is not None:
                 det_w, new_rec = detect_orientation(frame, seed)
                 if det_w is not None and det_w != effective_white:
@@ -614,7 +634,7 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
                 return ocr_board, detected, effective_white, recognizer, tracker
         raise ValueError("Waiting for Chess.com board to appear.")
 
-    # Periodic 0.5s UIA sync + fast FrameTracker step (OCR runs only if UIA misses moves).
+    # Full UIA sync + FrameTracker + OCR fallback (never overwrite valid DOM history with stackless OCR).
     uia_board = None
     try:
         uia_board = position(exe, url, title, rows, target, frame_fn, effective_white, prev)
@@ -624,12 +644,12 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
     if uia_board is not None:
         if (uia_board.board_fen() != prev.board_fen()
                 or uia_board.turn != prev.turn
-                or (not prev.move_stack and uia_board.move_stack)):
+                or len(uia_board.move_stack) > len(prev.move_stack)):
             n_uia, n_prev = len(uia_board.move_stack), len(prev.move_stack)
             if n_uia <= 1 and n_prev > n_uia:
                 recognizer = None
                 clear_board_cache()
-            uia_board, effective_white = _verify_against_ocr(uia_board, prev)
+            uia_board, effective_white = _sync_orientation_and_advance(uia_board)
             det_w, new_rec = detect_orientation(frame, uia_board) if frame is not None else (None, None)
             if det_w is not None:
                 effective_white = det_w
@@ -655,9 +675,10 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             clear_board_cache()
             tracker = None
 
-    if uia_board is None and force_sync and not moved:
+    # Fallback when FrameTracker missed a move AND UIA lagged or returned prev.
+    if force_sync and not moved and (uia_board is None or uia_board.board_fen() == prev.board_fen()):
         ocr = _run_ocr()
-        if ocr is not None:
+        if ocr is not None and ocr.board_conf >= 0.72:
             if ocr.flipped is not None:
                 effective_white = not ocr.flipped
             if ocr.board_fen != prev.board_fen():
@@ -669,14 +690,14 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
                     if frame is not None:
                         tracker = FrameTracker(frame, effective_white, nxt)
                     return nxt, detected, effective_white, recognizer, tracker
-                ocr_board = board_from_ocr(ocr, fallback_white=effective_white)
-                if ocr_board is not None and ocr.board_conf >= 0.7:
-                    # Confirm on a quick second OCR pass when overwriting a tracked game so animations never reset moves.
-                    confirm = _run_ocr() if prev.move_stack else ocr
-                    if confirm is not None and confirm.board_fen == ocr.board_fen:
-                        if frame is not None:
-                            tracker = FrameTracker(frame, effective_white, ocr_board)
-                        return ocr_board, detected, effective_white, recognizer, tracker
+                if not prev.move_stack:
+                    ocr_board = board_from_ocr(ocr, fallback_white=effective_white)
+                    if ocr_board is not None:
+                        confirm = _run_ocr()
+                        if confirm is not None and confirm.board_fen == ocr.board_fen:
+                            if frame is not None:
+                                tracker = FrameTracker(frame, effective_white, ocr_board)
+                            return ocr_board, detected, effective_white, recognizer, tracker
 
     return prev, detected, effective_white, recognizer, tracker
 

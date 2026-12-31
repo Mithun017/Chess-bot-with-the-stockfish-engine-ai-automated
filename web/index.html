@@ -54,8 +54,8 @@
       border-right: 1px solid var(--border);
       display: flex;
       flex-direction: column;
-      padding: 8px 10px;
-      gap: 6px;
+      padding: 6px 10px;
+      gap: 4px;
     }
 
     .header {
@@ -91,11 +91,53 @@
       flex-shrink: 0;
     }
 
+    .brand-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
     .brand {
       font-size: 15px;
       font-weight: 700;
       letter-spacing: -0.2px;
       white-space: nowrap;
+    }
+
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      line-height: 1.3;
+      flex-shrink: 0;
+      border: 1px solid rgba(255, 77, 94, 0.45);
+      background: rgba(255, 77, 94, 0.12);
+      color: #ff6b7a;
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #ff4d5e;
+      box-shadow: 0 0 7px rgba(255, 77, 94, 0.85);
+    }
+
+    .live-pill.on {
+      border-color: rgba(34, 229, 138, 0.50);
+      background: rgba(34, 229, 138, 0.13);
+      color: #45f2a2;
+    }
+
+    .live-pill.on .live-dot {
+      background: #22e58a;
+      box-shadow: 0 0 8px rgba(34, 229, 138, 0.95);
     }
 
     .engine-line {
@@ -252,7 +294,7 @@
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 9px;
-      padding: 7px 10px;
+      padding: 6px 9px;
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -274,8 +316,8 @@
 
     .board-wrap {
       position: relative;
-      width: 148px;
-      height: 148px;
+      width: 142px;
+      height: 142px;
       flex-shrink: 0;
       border: 1px solid var(--border);
       border-radius: 4px;
@@ -517,17 +559,17 @@
     }
 
     .ai-text {
-      font-size: 12.5px;
+      font-size: 12px;
       color: #dbeaf0;
-      line-height: 1.32;
-      height: 46px;
+      line-height: 1.3;
+      height: 40px;
       overflow-y: auto;
     }
 
     #last-text {
-      font-size: 13px;
-      line-height: 1.28;
-      height: 30px;
+      font-size: 12.5px;
+      line-height: 1.25;
+      height: 28px;
       overflow: hidden;
     }
 
@@ -684,6 +726,173 @@
       color: var(--fg);
     }
 
+    .opening-row {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 5px;
+      height: 26px;
+    }
+
+    .opening-pill {
+      flex: 1;
+      min-width: 0;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 6px;
+      height: 25px;
+    }
+
+    .opening-btn {
+      flex: 1;
+      min-width: 0;
+      border: none;
+      background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5' viewBox='0 0 8 5'%3E%3Cpath fill='%2393aab8' d='M0 0l4 5 4-5z'/%3E%3C/svg%3E") no-repeat right 1px center;
+      color: var(--fg);
+      font-size: 11px;
+      font-weight: 650;
+      text-align: left;
+      padding: 0 12px 0 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .opening-btn:hover {
+      color: var(--accent);
+    }
+
+    .opening-menu {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: calc(100% + 5px);
+      z-index: 40;
+      display: none;
+      flex-direction: column;
+      background: #101920;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.65);
+      overflow: hidden;
+    }
+
+    .opening-menu.open {
+      display: flex;
+    }
+
+    .opening-auto-btn {
+      width: 100%;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      background: #14212b;
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 6px 8px;
+      text-align: left;
+    }
+
+    .opening-auto-btn.active {
+      color: var(--accent);
+      background: var(--accent-dim);
+    }
+
+    .opening-scroll {
+      max-height: 255px;
+      overflow-y: auto;
+    }
+
+    .opening-table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: fixed;
+    }
+
+    .opening-table th {
+      position: sticky;
+      top: 0;
+      background: #14212b;
+      color: var(--muted);
+      font-size: 9.5px;
+      font-weight: 800;
+      letter-spacing: 0.6px;
+      text-transform: uppercase;
+      text-align: left;
+      padding: 4px 7px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .opening-table th + th,
+    .opening-table td + td {
+      border-left: 1px solid var(--border);
+    }
+
+    .opening-table td {
+      padding: 1px 2px;
+      border-bottom: 1px solid rgba(38, 57, 70, 0.45);
+      vertical-align: middle;
+    }
+
+    .op-cell {
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--fg);
+      font-size: 11px;
+      font-weight: 600;
+      text-align: left;
+      padding: 3px 5px;
+      border-radius: 4px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .op-cell:hover {
+      background: rgba(69, 223, 171, 0.12);
+      color: var(--accent);
+    }
+
+    .op-cell.active {
+      background: var(--accent-dim);
+      color: var(--accent);
+      font-weight: 700;
+    }
+
+    .opening-suggest {
+      flex-shrink: 0;
+      max-width: 148px;
+      height: 25px;
+      padding: 2px 7px;
+      font-size: 10.5px;
+      font-weight: 650;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .opening-suggest.actionable {
+      color: var(--cyan);
+      border-color: rgba(115, 214, 255, 0.35);
+      background: rgba(115, 214, 255, 0.08);
+    }
+
+    .opening-suggest.actionable:hover {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
     .footer {
       margin-top: auto;
       font-size: 11.5px;
@@ -702,8 +911,10 @@
       <div class="brand-wrap">
         <div class="logo">♞</div>
         <div style="min-width:0">
-          <div class="brand">Stockfish · ChessMind AI</div>
-          <div id="engine-status" class="engine-line">Starting Stockfish…</div>
+          <div class="brand-row">
+            <div class="brand">CheckPoint 64</div>
+            <span id="live-pill" class="live-pill off" title="Waiting for game to start"><span class="live-dot"></span>LIVE</span>
+          </div>
         </div>
       </div>
       <div class="btn-row">
@@ -797,6 +1008,24 @@
             <option value="max" selected>Max</option>
           </select>
         </label>
+      </div>
+      <div class="opening-row" id="opening-row">
+        <div class="opening-pill" title="Select a White or Black opening repertoire">
+          <span class="elo-label">OPEN</span>
+          <button id="opening-btn" type="button" class="opening-btn" aria-haspopup="true" aria-expanded="false">Auto (Detect / Stockfish)</button>
+        </div>
+        <button id="opening-suggest" type="button" class="opening-suggest" title="Detected opening / suggested response">Auto Flow</button>
+        <div id="opening-menu" class="opening-menu" role="dialog" aria-label="Chess Openings">
+          <button type="button" id="opening-auto-opt" class="opening-auto-btn active" data-op="auto">Auto (Detect &amp; Stockfish Flow)</button>
+          <div class="opening-scroll">
+            <table class="opening-table">
+              <thead>
+                <tr><th>White Openings</th><th>Black Defenses</th></tr>
+              </thead>
+              <tbody id="opening-tbody"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div class="ai-box">
@@ -1086,7 +1315,13 @@
 
       function render(s) {
         currentState = s;
-        setText("engine-status", s.engine_status || "Stockfish 19 connected");
+        const livePill = document.getElementById("live-pill");
+        if (livePill) {
+          const isGameLive = (s.mode === "live") ? Boolean(s.verified && !s.game_over) : !s.game_over;
+          livePill.classList.toggle("on", isGameLive);
+          livePill.classList.toggle("off", !isGameLive);
+          livePill.title = isGameLive ? "Game active" : "Game not started";
+        }
         document.getElementById("mode-live").classList.toggle("active", s.mode === "live");
         const strat = s.strategy || "best";
         document.getElementById("strat-best").classList.toggle("active", strat === "best");
@@ -1098,6 +1333,7 @@
         if (eloSelect) {
           eloSelect.value = s.elo ? String(s.elo) : "max";
         }
+        renderOpeningControls(s);
         const kickerText = strat === "dumb"
           ? `PLAY DUMB (${s.dumb_left || 2} LEFT)`
           : (strat === "sacrifice"
@@ -1274,8 +1510,96 @@
       document.getElementById("strat-best").addEventListener("click", () => api("/api/strategy", { strategy: "best" }));
       document.getElementById("strat-sac").addEventListener("click", () => api("/api/strategy", { strategy: "sacrifice" }));
       document.getElementById("strat-dumb").addEventListener("click", () => api("/api/strategy", { strategy: "dumb" }));
+      let openingPopulated = false;
+      function setOpeningMenuOpen(open) {
+        const menu = document.getElementById("opening-menu");
+        const btn = document.getElementById("opening-btn");
+        if (!menu || !btn) return;
+        menu.classList.toggle("open", open);
+        btn.setAttribute("aria-expanded", open ? "true" : "false");
+      }
+
+      function renderOpeningControls(s) {
+        const tbody = document.getElementById("opening-tbody");
+        if (tbody && !openingPopulated && Array.isArray(s.openings) && s.openings.length) {
+          openingPopulated = true;
+          const whites = s.openings.filter(o => o.side === "white");
+          const blacks = s.openings.filter(o => o.side === "black");
+          const rows = Math.max(whites.length, blacks.length);
+          const htmlRows = [];
+          const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+          for (let i = 0; i < rows; i++) {
+            const w = whites[i];
+            const b = blacks[i];
+            const c1 = w ? `<button type="button" class="op-cell" data-op="${esc(w.id)}" title="${esc(w.name)} (${esc(w.eco)})">${esc(w.name)}</button>` : "";
+            const c2 = b ? `<button type="button" class="op-cell" data-op="${esc(b.id)}" title="${esc(b.name)} (${esc(b.eco)})">${esc(b.name)}</button>` : "";
+            htmlRows.push(`<tr><td>${c1}</td><td>${c2}</td></tr>`);
+          }
+          tbody.innerHTML = htmlRows.join("");
+        }
+
+        const curId = s.opening || "auto";
+        const curItem = Array.isArray(s.openings) ? s.openings.find(o => o.id === curId) : null;
+        setText("opening-btn", curItem ? curItem.name : "Auto (Detect / Stockfish)");
+        const menu = document.getElementById("opening-menu");
+        if (menu) {
+          for (const el of menu.querySelectorAll("[data-op]")) {
+            el.classList.toggle("active", el.dataset.op === curId);
+          }
+        }
+
+        const btn = document.getElementById("opening-suggest");
+        if (!btn) return;
+        const info = s.opening_info || {};
+        const recId = info.recommended_id || "";
+        const recName = info.recommended_name || "";
+        const detName = info.detected || "";
+        if (recId && s.opening !== recId) {
+          btn.textContent = `Play ${recName}`;
+          btn.dataset.recId = recId;
+          btn.classList.add("actionable");
+          btn.title = detName ? `Opponent: ${detName} — click to play ${recName}` : `Click to play ${recName}`;
+        } else if (detName) {
+          btn.textContent = detName;
+          btn.dataset.recId = "";
+          btn.classList.remove("actionable");
+          btn.title = `Detected opening: ${detName}`;
+        } else {
+          btn.textContent = (s.opening && s.opening !== "auto") ? "Book Active" : "Auto Flow";
+          btn.dataset.recId = "";
+          btn.classList.remove("actionable");
+          btn.title = "Detects opponent openings and switches seamlessly to Stockfish";
+        }
+      }
+
       document.getElementById("elo-select").addEventListener("change", (e) => {
         api("/api/elo", { elo: e.target.value || "max" });
+      });
+      document.getElementById("opening-btn").addEventListener("click", (e) => {
+        e.stopPropagation();
+        const menu = document.getElementById("opening-menu");
+        setOpeningMenuOpen(!(menu && menu.classList.contains("open")));
+      });
+      document.getElementById("opening-menu").addEventListener("click", (e) => {
+        const cell = e.target.closest("[data-op]");
+        if (!cell) return;
+        e.stopPropagation();
+        setOpeningMenuOpen(false);
+        api("/api/opening", { opening: cell.dataset.op || "auto" });
+      });
+      document.addEventListener("click", (e) => {
+        const row = document.getElementById("opening-row");
+        if (row && !row.contains(e.target)) setOpeningMenuOpen(false);
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") setOpeningMenuOpen(false);
+      });
+      document.getElementById("opening-suggest").addEventListener("click", (e) => {
+        const recId = e.currentTarget.dataset.recId;
+        if (recId) {
+          setOpeningMenuOpen(false);
+          api("/api/opening", { opening: recId });
+        }
       });
       document.getElementById("open-app").addEventListener("click", () => api("/api/open_chess", { target: "desktop" }));
       document.getElementById("open-web").addEventListener("click", () => api("/api/open_chess", { target: "web" }));

@@ -7,12 +7,40 @@ import psutil
 from uiautomation.uiautomation import _AutomationClient
 
 _BOARD_CACHE = {}
+_FAST_RECT_CACHE = {}
 _ROW_TYPES = (50000, 50020, 50005, 50018, 50002, 50013, 50007, 50029)
 _BOARD_TYPES = (50026, 50025, 50033, 50006)
 
 
 def clear_board_cache():
     _BOARD_CACHE.clear()
+    _FAST_RECT_CACHE.clear()
+
+
+def cached_window_board_rect(hwnd):
+    """Return cached (board_rect, title) for hwnd if window bounds and title are unchanged."""
+    item = _FAST_RECT_CACHE.get(hwnd)
+    if not item:
+        return None
+    title, wrect, brect = item
+    try:
+        if win32gui.GetWindowText(hwnd) != title:
+            return None
+        if win32gui.GetWindowRect(hwnd) != wrect:
+            return None
+    except Exception:
+        return None
+    return brect
+
+
+def set_cached_window_board_rect(hwnd, title, brect):
+    if not brect:
+        return
+    try:
+        wrect = win32gui.GetWindowRect(hwnd)
+        _FAST_RECT_CACHE[hwnd] = (title, wrect, brect)
+    except Exception:
+        pass
 
 
 def _or_types(client, types):
@@ -65,7 +93,7 @@ def browser_document(hwnd):
     url = doc.GetCurrentPropertyValue(30045) or doc.GetCurrentPropertyValue(30093)
     if not isinstance(url,str) or not supported_page(exe,url,title):
         raise ValueError(f"Open the official Chess.com page (got {url!r}).")
-    if not supported_page(exe,url,doc.CurrentName):
+    if not supported_page(exe,url,doc.CurrentName or title):
         raise ValueError("Computer practice document title unavailable.")
     return client,doc,exe,url,title
 

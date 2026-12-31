@@ -292,3 +292,70 @@ def test_replay_keeps_pawn_b5_over_bishop_bb5_with_future_rook(qt):
     shot = render(Board(mini=True), solved, True, 480)
     solved_with_frame = replay(tokens, frame_fn=lambda: shot, white=True)
     assert solved_with_frame.board_fen() == solved.board_fen()
+
+
+def test_live_opponent_sync_does_not_get_clobbered_by_stale_ocr(qt, monkeypatch):
+    from core import access, external, ocr
+
+    # Reproduce exact game from live screenshot: 1. c4 e5 2. Nc3 Nf6 3. g3 c6 4. Bg2 d5 5. Nf3 d4 6. Na4 e4 7. Ng5 b5
+    b = chess.Board()
+    sans = ["c4", "e5", "Nc3", "Nf6", "g3", "c6", "Bg2", "d5", "Nf3", "d4", "Na4", "e4", "Ng5"]
+    for s in sans:
+        b.push_san(s)
+
+    def make_rows(move_list):
+        rows = [("Play Bots", "", "", 50020, False, "")]
+        for i, m in enumerate(move_list):
+            if i % 2 == 0:
+                rows.append((f"{i // 2 + 1}.", "", "", 50020, False, ""))
+            if m[0] in "KQRBN":
+                pc = m[0].lower() if i % 2 == 0 else m[0]
+                rows.append((pc, "", "", 50020, False, ""))
+                rows.append((m[1:], "", "", 50020, False, ""))
+            else:
+                rows.append((m, "", "", 50020, False, ""))
+        rows.append(("Resign", "", "", 50000, False, ""))
+        return rows
+
+    widget = Board(mini=True)
+    shot_13 = render(widget, b, True, 480)
+    b14 = b.copy()
+    b14.push_san("b5")
+    shot_14 = render(widget, b14, True, 480)
+
+    state = {"rows": make_rows(sans), "frame": shot_13, "ocr_fen": b.board_fen()}
+
+    class _FakeDoc:
+        CurrentIsOffscreen = False
+        CurrentName = "Play Chess Online Against the Computer - Chess.com"
+        def GetCurrentPropertyValue(self, _pid):
+            return "https://www.chess.com/play/computer"
+
+    monkeypatch.setattr(access, "browser_document", lambda _hwnd: (None, _FakeDoc(), "msedge.exe", "https://www.chess.com/play/computer", "Play Chess Online Against the Computer - Chess.com"))
+    monkeypatch.setattr(access, "read_nodes", lambda _c, _d: (state["rows"], (0, 0, 480, 480)))
+    monkeypatch.setattr(external, "_grab_board", lambda _rect: state["frame"])
+    monkeypatch.setattr(external, "_grab_ocr_crop", lambda _hwnd, _rect: state["frame"])
+    monkeypatch.setattr(external.win32gui, "GetWindowText", lambda _hwnd: "Play Chess Online Against the Computer - Chess.com")
+    monkeypatch.setattr(access.win32gui, "GetWindowText", lambda _hwnd: "Play Chess Online Against the Computer - Chess.com")
+    monkeypatch.setattr(access.win32gui, "GetWindowRect", lambda _hwnd: (0, 0, 800, 800))
+    monkeypatch.setattr(ocr, "read_board", lambda _img: ocr.OCRResult(state["ocr_fen"], False, "w", 0.95, 0.9, (0.0, 0.0, 480.0, 480.0)))
+
+    # Initial sync at 7. Ng5 (13 plies)
+    board1, det1, w1, rec1, trk1 = external._poll_snapshot(1, None, True, None, None, None, True)
+    assert len(board1.move_stack) == 13 and board1.turn == chess.BLACK
+
+    # Opponent plays 7... b5 while OCR momentarily returns the stale pre-b5 FEN: UIA must keep 14 plies & turn == WHITE!
+    state["rows"] = make_rows(sans + ["b5"])
+    state["frame"] = shot_14
+    board2, _, w2, rec2, trk2 = external._poll_snapshot(1, det1, w1, board1, rec1, trk1, True)
+    assert len(board2.move_stack) == 14 and board2.peek().uci() == "b7b5"
+    assert board2.turn == chess.WHITE and board2.fullmove_number == 8
+
+    # Next: even when UIA lags behind on 8. Nxe4, visual FrameTracker catches the 2-frame step in <0.1s!
+    b15 = b14.copy()
+    b15.push_san("Nxe4")
+    state["frame"] = render(widget, b15, True, 480)
+    b3_pending, _, _, _, trk3 = external._poll_snapshot(1, det1, w2, board2, rec2, trk2, False)
+    assert len(b3_pending.move_stack) == 14
+    board3, _, _, _, _ = external._poll_snapshot(1, det1, w2, b3_pending, rec2, trk3, False)
+    assert len(board3.move_stack) == 15 and board3.peek().uci() == "g5e4" and board3.turn == chess.BLACK

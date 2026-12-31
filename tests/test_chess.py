@@ -217,3 +217,32 @@ def test_classify_all_move_categories():
     assert classify_move(mid, alt_mv, best_mv, 120, None, 90, -280, None) == "blunder"
     # Missed win
     assert classify_move(mid, alt_mv, best_mv, 450, None, 120, 20, None) == "miss"
+
+
+def test_openings_catalog_and_detection():
+    from core.openings import OPENINGS_BY_ID, catalog, detect_opening, find_book_move
+
+    items = catalog()
+    assert len(items) >= 30
+    whites = [it["id"] for it in items if it["side"] == "white"]
+    blacks = [it["id"] for it in items if it["side"] == "black"]
+    assert whites[0] == "italian" and whites[-1] == "bird"
+    assert blacks[0] == "sicilian" and blacks[-1] == "budapest"
+    assert {"auto", "english", "englund", "italian", "sicilian", "london", "kings_indian"} <= set(OPENINGS_BY_ID)
+
+    start = chess.Board()
+    mv_eng, exact_eng, spec_eng = find_book_move(start, "english")
+    assert mv_eng == chess.Move.from_uci("c2c4") and exact_eng and spec_eng.name == "English Opening"
+
+    after_d4 = chess.Board()
+    after_d4.push_san("d4")
+    mv_englund, exact_englund, spec_englund = find_book_move(after_d4, "englund")
+    assert mv_englund == chess.Move.from_uci("e7e5") and exact_englund and spec_englund.name == "Englund Gambit"
+
+    det_d4 = detect_opening(after_d4, pov_white=False)
+    assert "d4" in det_d4["detected"] and det_d4["recommended_id"]
+
+    after_e4 = chess.Board()
+    after_e4.push_san("e4")
+    det_e4 = detect_opening(after_e4, pov_white=False)
+    assert "e4" in det_e4["detected"] and det_e4["recommended_id"] == "sicilian"

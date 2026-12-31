@@ -225,11 +225,11 @@ class FrameTracker:
             return None
 
         def valid_move_pair(board, move):
-            if self._energy[move.from_square] < 60.0:
+            if self._energy[move.from_square] < 15.0:
                 return False
-            if curr_energy[move.from_square] >= self._energy[move.from_square] * 0.65:
+            if curr_energy[move.from_square] >= self._energy[move.from_square] * 0.72:
                 return False
-            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= max(60.0, self._energy[move.to_square] * 1.25):
+            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= max(15.0, self._energy[move.to_square] * 1.18):
                 return False
             return True
 

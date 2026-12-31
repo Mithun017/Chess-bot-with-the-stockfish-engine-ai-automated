@@ -54,7 +54,9 @@ def test_web_ui_server_pipeline(tmp_path):
             assert "GAME OUTLOOK" in html and "NVIDIA AI COACH" in html
             assert 'id="strat-best"' in html and 'id="strat-sac"' in html
             assert 'id="strat-dumb"' in html and 'id="elo-select"' in html
-            assert 'id="grade-strip"' in html
+            assert 'id="grade-strip"' in html and 'id="opening-btn"' in html and 'id="opening-menu"' in html and 'id="opening-suggest"' in html
+            assert 'id="engine-status"' not in html
+            assert 'id="live-pill"' in html and ">LIVE<" in html
             assert 'value="200"' in html and 'value="3200"' in html and 'value="max"' in html
         st = _wait_ready(base)
         assert st["best"]["uci"] in st["legal_moves"]
@@ -116,6 +118,24 @@ def test_web_ui_server_pipeline(tmp_path):
         assert d3["strategy"] == "best" and d3["dumb_left"] == 0
 
         assert _post(f"{base}/api/move_window", {"dx": 0, "dy": 0}).get("ok") is True
+
+        # Verify Opening selector: English (1. c4) for White, Englund Gambit (1. d4 e5) for Black.
+        _post(f"{base}/api/reset", {})
+        _post(f"{base}/api/side", {"white": True})
+        op_eng = _post(f"{base}/api/opening", {"opening": "english"})
+        assert op_eng["opening"] == "english" and len(op_eng["openings"]) >= 30
+        eng_ready = _wait_ready(base)
+        assert eng_ready["best"]["uci"] == "c2c4"
+
+        _post(f"{base}/api/reset", {})
+        _post(f"{base}/api/side", {"white": False})
+        _post(f"{base}/api/opening", {"opening": "englund"})
+        d4_st = _post(f"{base}/api/move", {"uci": "d2d4"})
+        assert d4_st["opening_info"]["detected"]
+        englund_ready = _wait_ready(base)
+        assert englund_ready["best"]["uci"] == "e7e5"
+        _post(f"{base}/api/opening", {"opening": "auto"})
+        _post(f"{base}/api/side", {"white": True})
 
         # Simulate live multi-ply tracking from mid-game (2-ply jump + checkmate + new game reset).
         import chess

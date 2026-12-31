@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 import chess
 
-from core import ai, coach, config, engine, external, game, launcher
+from core import ai, coach, config, engine, external, game, launcher, openings
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "web"
@@ -38,6 +38,8 @@ class ChessBridgeService:
         self.dumb_left = 0
         self.dumb_turn_key = None
         self.elo = None
+        self.opening = "auto"
+        self.opening_info = openings.detect_opening(self.board, self.white)
         self.move_counts = coach.empty_move_counts()
         self.last_grade = None
         self._grade_history = []
@@ -131,6 +133,7 @@ class ChessBridgeService:
             return {
                 "seq": self.seq,
                 "mode": self.mode,
+                "verified": bool(self.verified),
                 "source": self.source,
                 "source_label": {"bot": "Play Bots", "online": "Play Online", "classroom": "Classroom"}.get(self.source, "Play Bots"),
                 "your_side": "white" if self.white else "black",
@@ -154,6 +157,9 @@ class ChessBridgeService:
                 "strategy": self.strategy,
                 "dumb_left": self.dumb_left,
                 "elo": self.elo,
+                "opening": self.opening,
+                "opening_info": dict(self.opening_info),
+                "openings": openings.catalog(),
                 "move_counts": dict(self.move_counts),
                 "last_grade": dict(self.last_grade) if self.last_grade else None,
                 "moves": moves_san[-40:],
@@ -259,6 +265,7 @@ class ChessBridgeService:
             self._ai_gen += 1
             token = self._engine_gen
             self.last_move_data = self._describe_last_move(b, pov)
+            self.opening_info = openings.detect_opening(b, pov)
 
             # Immediately refresh board-only outlook fields without blanking Win Odds
             self.outlook_data["material"] = coach.material_summary(b, pov)
@@ -280,10 +287,11 @@ class ChessBridgeService:
                 strat = self.strategy
                 dumb_left = self.dumb_left
                 target_elo = self.elo
+                opening_id = self.opening
                 with self._engine_cv:
                     self._engine_cancel.set()
                     self._engine_cancel = threading.Event()
-                    self._engine_job = (token, b, pov, False, "Fast", False, strat, dumb_left, target_elo, self._engine_cancel, True)
+                    self._engine_job = (token, b, pov, False, "Fast", False, strat, dumb_left, target_elo, opening_id, self._engine_cancel, True)
                     self._engine_cv.notify()
                 return
 
@@ -297,7 +305,7 @@ class ChessBridgeService:
                 with self._engine_cv:
                     self._engine_cancel.set()
                     self._engine_cancel = threading.Event()
-                    self._engine_job = (token, b, pov, False, "Fast", False, self.strategy, self.dumb_left, self.elo, self._engine_cancel, True)
+                    self._engine_job = (token, b, pov, False, "Fast", False, self.strategy, self.dumb_left, self.elo, self.opening, self._engine_cancel, True)
                     self._engine_cv.notify()
                 return
 
@@ -315,6 +323,7 @@ class ChessBridgeService:
             strat = self.strategy
             dumb_left = self.dumb_left
             target_elo = self.elo
+            opening_id = self.opening
             mode_profile = self.speed if your_turn else "Fast"
             if your_turn:
                 self.status_text = "King in check · Analyzing…" if b.is_check() else "Your turn · Analyzing…"
@@ -333,10 +342,10 @@ class ChessBridgeService:
             self._engine_cancel.set()
             self._engine_cancel = threading.Event()
             # Fast instant pass first (single-PV max speed), followed by Deep Stockfish refinement on your turn.
-            self._engine_job = (token, b, pov, your_turn, mode_profile, False, strat, dumb_left, target_elo, self._engine_cancel, False)
+            self._engine_job = (token, b, pov, your_turn, mode_profile, False, strat, dumb_left, target_elo, opening_id, self._engine_cancel, False)
             self._engine_cv.notify()
 
-    def _run_strategy_search(self, board, your_turn, profile, strat, target_elo, flag):
+    def _run_strategy_search(self, board, your_turn, profile, strat, target_elo, opening_id, flag):
         if your_turn and strat == "dumb":
             count = min(16, max(1, board.legal_moves.count()))
             lines, duration = engine.analyse(self._engine, board, 0.32, min(10, self.cfg["depth"]), flag, count=count)
@@ -347,6 +356,26 @@ class ChessBridgeService:
             lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=count)
             best, strat_label = engine.pick_strategy_line(board, lines, "sacrifice")
             return best, duration, strat_label
+        if your_turn and opening_id and opening_id != "auto":
+            book_mv, is_exact, op_spec = openings.find_book_move(board, opening_id)
+            if book_mv is not None:
+                engine.set_strength(self._engine, None)
+                if is_exact:
+                    lines, duration = engine.analyse(
+                        self._engine, board, 0.22, 12, flag, count=1, roots=[book_mv]
+                    )
+                    if lines:
+                        return lines[0], duration, f"Book: {op_spec.name}"
+                else:
+                    top_lines, duration = engine.search(self._engine, board, "Fast", self.cfg["depth"], flag, count=1)
+                    if book_mv == top_lines[0].pv[0]:
+                        return top_lines[0], duration, f"Opening: {op_spec.name}"
+                    setup_lines, s_dur = engine.analyse(
+                        self._engine, board, 0.16, 11, flag, count=1, roots=[book_mv]
+                    )
+                    if setup_lines and (top_lines[0].mate is None or setup_lines[0].mate is not None) and (top_lines[0].cp - setup_lines[0].cp) <= 130:
+                        return setup_lines[0], duration + s_dur, f"Opening: {op_spec.name}"
+                    return top_lines[0], duration, "Best Move"
         if your_turn and target_elo is not None:
             secs = 0.30 if profile == "Fast" else 0.55
             lines, duration = engine.play_elo(self._engine, board, secs, target_elo, flag)
@@ -420,7 +449,7 @@ class ChessBridgeService:
                     self._engine_cv.wait_for(lambda: self._engine_job is not None or self._closed)
                     if self._closed:
                         return
-                    token, board, pov, your_turn, profile, is_refine, strat, dumb_left, target_elo, flag, grade_only = self._engine_job
+                    token, board, pov, your_turn, profile, is_refine, strat, dumb_left, target_elo, opening_id, flag, grade_only = self._engine_job
                     self._engine_job = None
                 try:
                     if self._engine is None:
@@ -435,7 +464,7 @@ class ChessBridgeService:
                         continue
                     try:
                         best, duration, strat_label = self._run_strategy_search(
-                            board, your_turn, profile, strat, target_elo, flag
+                            board, your_turn, profile, strat, target_elo, opening_id, flag
                         )
                     except Exception:
                         if flag.is_set():
@@ -443,7 +472,7 @@ class ChessBridgeService:
                         self._disconnect_engine()
                         self._engine = engine.connect(self.cfg)
                         best, duration, strat_label = self._run_strategy_search(
-                            board, your_turn, profile, strat, target_elo, flag
+                            board, your_turn, profile, strat, target_elo, opening_id, flag
                         )
                     if flag.is_set() or best is None:
                         continue
@@ -457,6 +486,8 @@ class ChessBridgeService:
                         badge = f"Play Dumb ({dumb_left} left)"
                     elif your_turn and strat == "sacrifice" and strat_label == "Winning Sacrifice":
                         badge = "Winning Sacrifice"
+                    elif your_turn and strat_label.startswith(("Book: ", "Opening: ")):
+                        badge = strat_label
                     elif your_turn and target_elo is not None and badge in ("", "Best Move"):
                         badge = f"ELO {target_elo}"
                     outlook = self._build_outlook(board, pov, cp, mate, best.wdl, pov == board.turn)
@@ -505,6 +536,9 @@ class ChessBridgeService:
                             elif badge == "Winning Sacrifice" or badge in ("Brilliant Sacrifice", "Fork", "Pin", "Loose piece"):
                                 self.status_text = f"{badge} · {best.depth} ply"
                                 self.status_kind = "orange"
+                            elif badge.startswith(("Book: ", "Opening: ")):
+                                self.status_text = f"Your turn · {badge}"
+                                self.status_kind = "green"
                             elif target_elo is not None:
                                 self.status_text = f"Your turn · ELO {target_elo} Mode"
                                 self.status_kind = "green"
@@ -520,6 +554,7 @@ class ChessBridgeService:
                                 and best.mate is None
                                 and strat == "best"
                                 and target_elo is None
+                                and not strat_label.startswith(("Book: ", "Opening: "))
                             )
                         else:
                             if self.best_data:
@@ -544,7 +579,7 @@ class ChessBridgeService:
                     if should_refine and not flag.is_set() and not self._closed:
                         with self._engine_cv:
                             if self._engine_job is None and token == self._engine_gen:
-                                self._engine_job = (token, board, pov, your_turn, "Deep", True, strat, dumb_left, target_elo, flag, False)
+                                self._engine_job = (token, board, pov, your_turn, "Deep", True, strat, dumb_left, target_elo, opening_id, flag, False)
                                 self._engine_cv.notify()
                 except Exception as exc:
                     logging.warning("Engine worker error: %s", exc)
@@ -627,7 +662,7 @@ class ChessBridgeService:
                     recognizer = tracker = prev_board = None
                     last_sync = 0.0
                 now = time.monotonic()
-                force_sync = (now - last_sync) >= 0.5
+                force_sync = (now - last_sync) >= 0.30
                 try:
                     board, detected, eff_white, recognizer, tracker = external._poll_snapshot(
                         hwnd, None, last_white, prev_board if hwnd == last_hwnd else None, recognizer, tracker, force_sync
@@ -645,7 +680,8 @@ class ChessBridgeService:
                         title = win32gui.GetWindowText(hwnd)
                     except Exception:
                         pass
-                    key = (hwnd, board.board_fen(), board.turn, tuple(board.move_stack), eff_white, detected)
+                    det_eff = detected or self.source
+                    key = (hwnd, board.board_fen(), board.turn, tuple(board.move_stack), eff_white, det_eff)
                     if stable_key != key:
                         stable_key = key
                         last_msg = None
@@ -668,7 +704,7 @@ class ChessBridgeService:
                     else:
                         with self.lock:
                             self.last_frame = now
-                    delay = 0.06
+                    delay = 0.05
                 except Exception as exc:
                     misses += 1
                     note = str(exc) if isinstance(exc, ValueError) else "Waiting for Chess.com board to appear."
@@ -822,6 +858,17 @@ class ChessBridgeService:
         self._submit_analysis()
         return self.state()
 
+    def set_opening(self, opening_id):
+        oid = str(opening_id or "auto").strip().lower()
+        if oid not in openings.OPENINGS_BY_ID:
+            oid = "auto"
+        with self.lock:
+            self.opening = oid
+            self.best_data = None
+            self.error_text = ""
+        self._submit_analysis()
+        return self.state()
+
     def undo(self):
         with self.lock:
             if self.mode == "local" and self.board.move_stack:
@@ -941,6 +988,8 @@ def _make_handler(service: ChessBridgeService):
                     self._send_json(service.set_strategy(body.get("strategy", "best")))
                 elif path == "/api/elo":
                     self._send_json(service.set_elo(body.get("elo")))
+                elif path == "/api/opening":
+                    self._send_json(service.set_opening(body.get("opening", "auto")))
                 elif path == "/api/side":
                     self._send_json(service.set_side(bool(body.get("white", True))))
                 elif path == "/api/speed":
