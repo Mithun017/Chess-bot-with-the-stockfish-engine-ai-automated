@@ -314,9 +314,30 @@ def _solve_tokens(board, tokens, idx, frame_fn, white, budget, strict_pawn=False
     return None
 
 
+def _history_matches_tokens(tokens, move_stack):
+    if not move_stack:
+        return True
+    if len(tokens) < len(move_stack):
+        return False
+    probe = chess.Board()
+    for mv, raw_tok in zip(move_stack, tokens):
+        if mv not in probe.legal_moves:
+            return False
+        san = probe.san(mv).rstrip("+#!?")
+        tok = (raw_tok or "").rstrip("+#!?")
+        if tok != san and not (san and san[0] in "KQRBN" and tok == san[1:]):
+            return False
+        probe.push(mv)
+    return True
+
+
 def replay(tokens, frame_fn=None, white=True, prev=None):
     strict_pawn = any(t and t[0] in "KQRBN" for t in tokens)
-    if prev is not None and len(tokens) >= len(prev.move_stack):
+    if (
+        prev is not None
+        and len(tokens) >= len(prev.move_stack)
+        and _history_matches_tokens(tokens, prev.move_stack)
+    ):
         solved = _solve_tokens(prev.copy(), tokens, len(prev.move_stack), frame_fn, white, [400], strict_pawn)
         if solved is not None:
             return solved
@@ -674,7 +695,7 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             clear_board_cache()
             tracker = None
 
-    # Fallback when FrameTracker missed a move AND UIA lagged or returned prev.
+    # Fallback when FrameTracker missed a move, or auto-heal when prev diverged from confirmed OCR.
     if force_sync and not moved and (uia_board is None or uia_board.board_fen() == prev.board_fen()):
         ocr = _run_ocr()
         if ocr is not None and ocr.board_conf >= 0.72:
@@ -683,20 +704,39 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             if ocr.board_fen != prev.board_fen():
                 steps = step_by_ocr(prev, ocr.board_fen)
                 if steps:
-                    nxt = prev.copy()
-                    for m in steps:
-                        nxt.push(m)
-                    if frame is not None:
-                        tracker = FrameTracker(frame, effective_white, nxt)
-                    return nxt, detected, effective_white, recognizer, tracker
-                if not prev.move_stack:
-                    ocr_board = board_from_ocr(ocr, fallback_white=effective_white)
-                    if ocr_board is not None:
-                        confirm = _run_ocr()
-                        if confirm is not None and confirm.board_fen == ocr.board_fen:
+                    confirm = _run_ocr()
+                    if confirm is not None and confirm.board_fen == ocr.board_fen:
+                        nxt = prev.copy()
+                        for m in steps:
+                            nxt.push(m)
+                        if frame is not None:
+                            tracker = FrameTracker(frame, effective_white, nxt)
+                        return nxt, detected, effective_white, recognizer, tracker
+                else:
+                    confirm = _run_ocr()
+                    if confirm is not None and confirm.board_fen == ocr.board_fen and confirm.board_conf >= 0.74:
+                        healed = None
+                        for pop_n in (1, 2):
+                            if len(prev.move_stack) < pop_n:
+                                break
+                            base = prev.copy()
+                            for _ in range(pop_n):
+                                base.pop()
+                            rb_steps = step_by_ocr(base, confirm.board_fen)
+                            if rb_steps:
+                                for m in rb_steps:
+                                    base.push(m)
+                                healed = base
+                                break
+                        if healed is None:
+                            healed = board_from_ocr(confirm, fallback_white=effective_white)
+                        if healed is not None:
                             if frame is not None:
-                                tracker = FrameTracker(frame, effective_white, ocr_board)
-                            return ocr_board, detected, effective_white, recognizer, tracker
+                                try:
+                                    tracker = FrameTracker(frame, effective_white, healed)
+                                except Uncertain:
+                                    tracker = None
+                            return healed, detected, effective_white, recognizer, tracker
 
     return prev, detected, effective_white, recognizer, tracker
 

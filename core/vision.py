@@ -207,6 +207,7 @@ class FrameTracker:
         self.board = board.copy()
         self._norms, self._energy = _square_patches(frame, white)
         self._pending = None
+        self._pending_norms = None
         self._dirty = 0
 
     def sync(self, frame, white, board):
@@ -215,6 +216,7 @@ class FrameTracker:
         self.board = board.copy()
         self._norms, self._energy = _square_patches(frame, white)
         self._pending = None
+        self._pending_norms = None
         self._dirty = 0
 
     def _match_moves(self, diffs, curr_energy, thresh):
@@ -229,7 +231,7 @@ class FrameTracker:
                 return False
             if curr_energy[move.from_square] >= self._energy[move.from_square] * 0.72:
                 return False
-            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= max(15.0, self._energy[move.to_square] * 1.18):
+            if not board.piece_at(move.to_square) and curr_energy[move.to_square] <= max(10.0, self._energy[move.to_square] * 1.15):
                 return False
             return True
 
@@ -280,6 +282,7 @@ class FrameTracker:
         sorted_diffs = sorted(diffs.values())
         if sorted_diffs[32] > 0.40:
             self._pending = None
+            self._pending_norms = None
             self._dirty += 1
             if self._dirty >= 3:
                 raise Uncertain("Board shifted; re-acquiring board.")
@@ -290,18 +293,35 @@ class FrameTracker:
         matched = self._match_moves(diffs, curr_energy, thresh)
         if matched == []:
             self._pending = None
+            self._pending_norms = None
             if sorted_diffs[-1] < 0.18:
                 self._norms, self._energy = curr_norms, curr_energy
             return []
         if not matched:
             self._pending = None
+            self._pending_norms = None
             return None
         sig = tuple(matched)
-        if self._pending == sig:
+        touched = set()
+        probe = self.board.copy(stack=False)
+        for m in matched:
+            touched |= _move_squares(probe, m)
+            probe.push(m)
+        if self._pending == sig and self._pending_norms is not None:
+            settle_delta = max(
+                (float(np.mean(np.abs(curr_norms[sq] - self._pending_norms[sq]))) for sq in touched),
+                default=0.0,
+            )
+            if settle_delta > 0.14:
+                # Piece animation is still sliding across squares; wait for settled frame.
+                self._pending_norms = curr_norms
+                return None
             for m in matched:
                 self.board.push(m)
             self._norms, self._energy = curr_norms, curr_energy
             self._pending = None
+            self._pending_norms = None
             return matched
         self._pending = sig
+        self._pending_norms = curr_norms
         return None

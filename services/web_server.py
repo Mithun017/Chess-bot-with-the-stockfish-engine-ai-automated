@@ -222,7 +222,35 @@ class ChessBridgeService:
                 cur.push(mv)
             return
 
-        # Case 2: Tracked by FrameTracker or OCR step without matching move_stack (e.g., OCR-seeded mid-game board).
+        # Case 2: Self-heal if corrected tail diverged from a glitched last 1-3 plies (e.g., e7e6 -> e7e5).
+        common = 0
+        while common < min(prev_len, next_len) and prev_board.move_stack[common] == next_board.move_stack[common]:
+            common += 1
+        if prev_len > 0 and common > 0 and (prev_len - common) <= 3 and next_len >= common:
+            self._ply_cursor = common
+            while self._grade_queue and self._grade_queue[-1][2] > common:
+                self._grade_queue.pop()
+            self._grade_history = [g for g in self._grade_history if g[0] <= common]
+            self.move_counts = coach.empty_move_counts()
+            self._graded_plies = {g[0] for g in self._grade_history}
+            for _, _, cat in self._grade_history:
+                self.move_counts[cat] = self.move_counts.get(cat, 0) + 1
+            self.last_grade = (
+                {"ply": self._grade_history[-1][0], "san": self._grade_history[-1][1], "category": self._grade_history[-1][2]}
+                if self._grade_history else None
+            )
+            cur = next_board.root()
+            for idx in range(next_len):
+                mv = next_board.move_stack[idx]
+                if idx >= common:
+                    ply = idx + 1
+                    self._ply_cursor = max(self._ply_cursor, ply)
+                    if cur.turn == pov and mv in cur.legal_moves:
+                        self._enqueue_move(cur, mv, ply, pov)
+                cur.push(mv)
+            return
+
+        # Case 3: Tracked by FrameTracker or OCR step without matching move_stack (e.g., OCR-seeded mid-game board).
         if next_board.board_fen() != prev_board.board_fen():
             steps = None
             if next_len > 0:

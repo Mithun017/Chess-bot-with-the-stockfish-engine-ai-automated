@@ -359,3 +359,57 @@ def test_live_opponent_sync_does_not_get_clobbered_by_stale_ocr(qt, monkeypatch)
     assert len(b3_pending.move_stack) == 14
     board3, _, _, _, _ = external._poll_snapshot(1, det1, w2, b3_pending, rec2, trk3, False)
     assert len(board3.move_stack) == 15 and board3.peek().uci() == "g5e4" and board3.turn == chess.BLACK
+
+
+def test_double_pawn_slide_and_auto_heal(qt, monkeypatch):
+    from core import access, external, ocr
+
+    # 1. Sliding pawn e7 -> e6 (two changing animation frames) -> settled e5 must NOT commit e7e6.
+    b_start = chess.Board()
+    b_start.push_san("e4")
+    widget = Board(mini=True)
+    f_start = render(widget, b_start, True, 480)
+    tracker = FrameTracker(f_start, True, b_start)
+
+    b_mid = b_start.copy()
+    b_mid.push_uci("e7e6")
+    f_mid1 = render(widget, b_mid, True, 480)
+    f_mid2 = f_mid1.copy()
+    # Simulate Chess.com sliding animation moving the pawn downward through e6 toward e5.
+    h, w = f_mid2.shape[:2]
+    tw, th = w // 8, h // 8
+    y0, y1, x0, x1 = 2 * th + 2, 3 * th - 2, 4 * tw + 2, 5 * tw - 2
+    f_mid2[y0:y1, x0:x1] = np.roll(f_mid1[y0:y1, x0:x1], 14, axis=0)
+    assert tracker.step(f_mid1) is None
+    assert tracker.step(f_mid2) is None  # animation still changing -> must NOT commit e7e6!
+
+    b_real = b_start.copy()
+    b_real.push_san("e5")
+    f_real = render(widget, b_real, True, 480)
+    assert tracker.step(f_real) is None
+    confirmed = tracker.step(f_real)
+    assert confirmed is not None and [m.uci() for m in confirmed] == ["e7e5"]
+
+    # 2. replay() rejects stale prev tail (e7e6) when DOM move list shows 'e5'.
+    fixed = replay(["e4", "e5"], prev=b_mid)
+    assert fixed.peek().uci() == "e7e5" and fixed.board_fen() == b_real.board_fen()
+
+    # 3. _poll_snapshot auto-heals stale prev (e7e6) using confirmed OCR (e7e5) even when UIA lags.
+    class _FakeDoc:
+        CurrentIsOffscreen = False
+        CurrentName = "Play Chess Online Against the Computer - Chess.com"
+        def GetCurrentPropertyValue(self, _pid):
+            return "https://www.chess.com/play/computer"
+
+    rows_no_moves = [("Play Bots", "", "", 50020, False, ""), ("Resign", "", "", 50000, False, "")]
+    monkeypatch.setattr(access, "browser_document", lambda _hwnd: (None, _FakeDoc(), "msedge.exe", "https://www.chess.com/play/computer", "Play Chess Online Against the Computer - Chess.com"))
+    monkeypatch.setattr(access, "read_nodes", lambda _c, _d: (rows_no_moves, (0, 0, 480, 480)))
+    monkeypatch.setattr(external, "_grab_board", lambda _rect: f_real)
+    monkeypatch.setattr(external, "_grab_ocr_crop", lambda _hwnd, _rect: f_real)
+    monkeypatch.setattr(external.win32gui, "GetWindowText", lambda _hwnd: "Play Chess Online Against the Computer - Chess.com")
+    monkeypatch.setattr(access.win32gui, "GetWindowText", lambda _hwnd: "Play Chess Online Against the Computer - Chess.com")
+    monkeypatch.setattr(access.win32gui, "GetWindowRect", lambda _hwnd: (0, 0, 800, 800))
+    monkeypatch.setattr(ocr, "read_board", lambda _img: ocr.OCRResult(b_real.board_fen(), False, "w", 0.94, 0.9, (0.0, 0.0, 480.0, 480.0)))
+
+    healed, _, _, _, _ = external._poll_snapshot(1, "bot", True, b_mid, None, tracker, True)
+    assert healed.board_fen() == b_real.board_fen() and healed.peek().uci() == "e7e5"
