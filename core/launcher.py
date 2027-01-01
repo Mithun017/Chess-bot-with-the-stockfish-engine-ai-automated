@@ -49,6 +49,48 @@ def _dpi_scale(hwnd=None):
         return 1.0
 
 
+def _apply_panel_icon(hwnd):
+    """Apply icon.ico cleanly to both titlebar (small) and taskbar (big) icons."""
+    try:
+        import ctypes, win32con, win32gui
+        user32 = ctypes.windll.user32
+        scale = _dpi_scale(hwnd)
+        ico_file = Path(__file__).resolve().parents[1] / "icon.ico"
+        if not ico_file.is_file():
+            return
+        for idx, px in ((0, round(16 * scale)), (1, round(48 * scale))):
+            hicon = user32.LoadImageW(None, str(ico_file), 1, px, px, 0x00000010)
+            if hicon:
+                win32gui.SendMessage(hwnd, win32con.WM_SETICON, idx, hicon)
+    except Exception:
+        pass
+
+
+def _bust_stale_panel_icons(profile: Path):
+    """Clear Edge's cached app favicon when icon.ico changes so Image 2 titlebar updates."""
+    ico_file = Path(__file__).resolve().parents[1] / "icon.ico"
+    if not ico_file.is_file():
+        return
+    stamp = str(ico_file.stat().st_mtime_ns)
+    stamp_file = profile / ".icon_stamp"
+    try:
+        if stamp_file.is_file() and stamp_file.read_text(encoding="utf-8").strip() == stamp:
+            return
+    except Exception:
+        pass
+    for name in ("Favicons", "Favicons-journal", "HubApps Icons", "HubApps Icons-journal"):
+        p = profile / "Default" / name
+        if p.is_file():
+            try:
+                p.unlink()
+            except Exception:
+                pass
+    try:
+        stamp_file.write_text(stamp, encoding="utf-8")
+    except Exception:
+        pass
+
+
 def open_web_panel(url, area, width=446, x=None):
     scale = _dpi_scale()
     pos_x = area.x() + area.width() - width if x is None else x
@@ -56,6 +98,7 @@ def open_web_panel(url, area, width=446, x=None):
     lw, lh = round(width / scale), round(area.height() / scale)
     profile = DATA / "panel_profile"
     profile.mkdir(parents=True, exist_ok=True)
+    _bust_stale_panel_icons(profile)
     args = [f"--user-data-dir={profile}",
             "--no-first-run",
             "--no-default-browser-check",
@@ -67,15 +110,15 @@ def open_web_panel(url, area, width=446, x=None):
 
 
 def snap_side_by_side(area, panel_x, panel_w, snap_chess=False, timeout=4.0):
-    """Restore, lock non-maximizable right panel (Image 3 style), and snap Chess.com left."""
+    """Snap right-side CheckPoint 64 panel cleanly with native titlebar & icon, plus Chess.com left."""
     try:
+        import threading
         import win32con
         import win32gui
     except Exception:
         return
 
     user32 = ctypes.windll.user32
-    gdi32 = ctypes.windll.gdi32
     deadline = time.monotonic() + timeout
     snapped_panel = False
     snapped_chess = not snap_chess
@@ -94,7 +137,7 @@ def snap_side_by_side(area, panel_x, panel_w, snap_chess=False, timeout=4.0):
             except Exception:
                 return True
             title = (win32gui.GetWindowText(hwnd) or "").lower()
-            if "chessmind ai" in title:
+            if "checkpoint 64" in title or "chessmind ai" in title:
                 matches.append(("panel", hwnd))
             elif snap_chess and "chess.com" in title:
                 matches.append(("chess", hwnd))
@@ -109,23 +152,22 @@ def snap_side_by_side(area, panel_x, panel_w, snap_chess=False, timeout=4.0):
                 if win32gui.IsIconic(hwnd) or user32.IsZoomed(hwnd):
                     win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
                 if kind == "panel" and not snapped_panel:
-                    scale = _dpi_scale(hwnd)
-                    trim = round(34 * scale)
-                    style = win32gui.GetWindowLong(hwnd, win32con.GWL_STYLE)
-                    new_style = style & ~win32con.WS_MAXIMIZEBOX & ~win32con.WS_MINIMIZEBOX & ~win32con.WS_THICKFRAME
-                    win32gui.SetWindowLong(hwnd, win32con.GWL_STYLE, new_style)
+                    _apply_panel_icon(hwnd)
                     win32gui.SetWindowPos(
                         hwnd, win32con.HWND_TOP,
-                        panel_x, area.y() - trim, panel_w, area.height() + trim,
+                        panel_x, area.y(), panel_w, area.height(),
                         win32con.SWP_FRAMECHANGED | win32con.SWP_SHOWWINDOW,
                     )
-                    l, t, r, b = win32gui.GetWindowRect(hwnd)
-                    rgn = gdi32.CreateRectRgn(0, trim, r - l, b - t)
-                    user32.SetWindowRgn(hwnd, rgn, True)
                     try:
                         win32gui.SetForegroundWindow(hwnd)
                     except Exception:
                         pass
+                    def _reapply_icon(target_hwnd=hwnd):
+                        for delay in (0.4, 1.1):
+                            time.sleep(delay)
+                            if win32gui.IsWindow(target_hwnd):
+                                _apply_panel_icon(target_hwnd)
+                    threading.Thread(target=_reapply_icon, daemon=True).start()
                     snapped_panel = True
                 elif kind == "chess" and not snapped_chess:
                     win32gui.MoveWindow(hwnd, area.x(), area.y(), left_w, area.height(), True)

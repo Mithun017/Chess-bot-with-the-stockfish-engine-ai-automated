@@ -377,54 +377,87 @@ class ChessBridgeService:
                         return setup_lines[0], duration + s_dur, f"Opening: {op_spec.name}"
                     return top_lines[0], duration, "Best Move"
         if your_turn and target_elo is not None:
-            secs = 0.30 if profile == "Fast" else 0.55
+            secs = 0.25 if profile == "Fast" else 0.50
             lines, duration = engine.play_elo(self._engine, board, secs, target_elo, flag)
             if not lines:
                 return None, duration, f"ELO {target_elo}"
             return lines[0], duration, f"ELO {target_elo}"
+        if profile == "Fast":
+            lines, duration = engine.analyse(
+                self._engine, board, 0.16, min(14, self.cfg["depth"]), flag, count=1
+            )
+            return lines[0], duration, "Best Move"
         lines, duration = engine.search(self._engine, board, profile, self.cfg["depth"], flag, count=1)
         return lines[0], duration, "Best Move"
 
-    def _drain_grade_queue(self, current_board, current_cp, current_mate, current_pv, used_full):
-        idle_flag = threading.Event()
-        while not self._closed:
+    def _drain_grade_queue(self, cancel_flag):
+        while not self._closed and not cancel_flag.is_set():
+            with self._engine_cv:
+                if self._engine_job is not None:
+                    return
             with self.lock:
                 if not self._grade_queue:
                     return
                 match_gen = self._match_gen
                 prev_b, mv, ply, pov, after_b = self._grade_queue[0]
+            if mv not in prev_b.legal_moves:
+                with self.lock:
+                    if self._grade_queue and self._grade_queue[0][2] == ply:
+                        self._grade_queue.popleft()
+                continue
+
             engine.set_strength(self._engine, None)
             pre_count = min(2, max(1, prev_b.legal_moves.count()))
-            pre_lines, _ = engine.analyse(self._engine, prev_b, 0.22, 13, idle_flag, count=pre_count)
+            pre_lines, _ = engine.analyse(self._engine, prev_b, 0.24, 13, cancel_flag, count=pre_count)
+            if cancel_flag.is_set():
+                return
             if not pre_lines:
                 with self.lock:
                     if self._grade_queue and self._grade_queue[0][2] == ply:
                         self._grade_queue.popleft()
                 continue
+
             top = pre_lines[0]
             second_cp = pre_lines[1].cp if len(pre_lines) >= 2 else None
             second_mate = pre_lines[1].mate if len(pre_lines) >= 2 else None
+            best_cp, best_mate = top.cp, top.mate
 
             if after_b.is_checkmate():
                 after_cp, after_mate, after_pv = 100000, 0, ()
             elif after_b.is_stalemate() or after_b.is_insufficient_material():
                 after_cp, after_mate, after_pv = 0, None, ()
-            elif used_full and current_board is not None and after_b.board_fen() == current_board.board_fen() and current_cp is not None:
-                after_cp, after_mate, after_pv = current_cp, current_mate, current_pv
+            elif mv == top.pv[0]:
+                after_cp, after_mate, after_pv = top.cp, top.mate, top.pv[1:]
+            elif len(pre_lines) >= 2 and mv == pre_lines[1].pv[0]:
+                after_cp, after_mate, after_pv = pre_lines[1].cp, pre_lines[1].mate, pre_lines[1].pv[1:]
             else:
-                post_lines, _ = engine.analyse(self._engine, after_b, 0.18, 12, idle_flag, count=1)
-                if not post_lines:
-                    after_cp, after_mate, after_pv = top.cp, top.mate, ()
+                # Evaluate played move on prev_b at matching depth to eliminate horizon mismatches.
+                mv_lines, _ = engine.analyse(
+                    self._engine, prev_b, 0.22, max(12, top.depth), cancel_flag, count=1, roots=[mv]
+                )
+                if cancel_flag.is_set():
+                    return
+                if mv_lines:
+                    after_cp, after_mate, after_pv = mv_lines[0].cp, mv_lines[0].mate, mv_lines[0].pv[1:]
+                    # Verify potential large drops with a joint same-depth comparison of [best, played].
+                    if coach.win_expectancy(best_cp, best_mate) - coach.win_expectancy(after_cp, after_mate) > 8.5:
+                        pair, _ = engine.analyse(
+                            self._engine, prev_b, 0.28, max(14, top.depth), cancel_flag, count=2, roots=[top.pv[0], mv]
+                        )
+                        if cancel_flag.is_set():
+                            return
+                        for ln in pair:
+                            if ln.pv[0] == top.pv[0]:
+                                best_cp, best_mate = ln.cp, ln.mate
+                            elif ln.pv[0] == mv:
+                                after_cp, after_mate, after_pv = ln.cp, ln.mate, ln.pv[1:]
                 else:
-                    sign = 1 if pov == after_b.turn else -1
-                    after_cp = post_lines[0].cp * sign
-                    after_mate = post_lines[0].mate * sign if post_lines[0].mate is not None else None
-                    after_pv = post_lines[0].pv
+                    after_cp, after_mate, after_pv = top.cp, top.mate, ()
 
             reply = after_pv[0] if after_pv else None
             is_sac = engine.is_sacrifice(prev_b, mv, reply)
             cat = coach.classify_move(
-                prev_b, mv, top.pv[0], top.cp, top.mate, second_cp, after_cp, after_mate,
+                prev_b, mv, top.pv[0], best_cp, best_mate, second_cp, after_cp, after_mate,
                 is_sacrifice=is_sac, second_mate=second_mate,
             )
             san = prev_b.san(mv)
@@ -460,7 +493,7 @@ class ChessBridgeService:
                     if flag.is_set():
                         continue
                     if grade_only:
-                        self._drain_grade_queue(board, None, None, (), False)
+                        self._drain_grade_queue(flag)
                         continue
                     try:
                         best, duration, strat_label = self._run_strategy_search(
@@ -568,14 +601,7 @@ class ChessBridgeService:
                             self._ai_job = ai_req
                             self._ai_cv.notify()
                     if not is_refine:
-                        used_full = (not your_turn) or (strat == "best" and target_elo is None)
-                        self._drain_grade_queue(
-                            board,
-                            cp if used_full else None,
-                            mate if used_full else None,
-                            best.pv if used_full else (),
-                            used_full,
-                        )
+                        self._drain_grade_queue(flag)
                     if should_refine and not flag.is_set() and not self._closed:
                         with self._engine_cv:
                             if self._engine_job is None and token == self._engine_gen:
@@ -662,7 +688,7 @@ class ChessBridgeService:
                     recognizer = tracker = prev_board = None
                     last_sync = 0.0
                 now = time.monotonic()
-                force_sync = (now - last_sync) >= 0.30
+                force_sync = (now - last_sync) >= 0.25
                 try:
                     board, detected, eff_white, recognizer, tracker = external._poll_snapshot(
                         hwnd, None, last_white, prev_board if hwnd == last_hwnd else None, recognizer, tracker, force_sync
@@ -704,7 +730,7 @@ class ChessBridgeService:
                     else:
                         with self.lock:
                             self.last_frame = now
-                    delay = 0.05
+                    delay = 0.04
                 except Exception as exc:
                     misses += 1
                     note = str(exc) if isinstance(exc, ValueError) else "Waiting for Chess.com board to appear."
@@ -1040,7 +1066,8 @@ def _make_handler(service: ChessBridgeService):
                     try:
                         import win32con, win32gui
                         def _min(h, _):
-                            if win32gui.IsWindowVisible(h) and "chessmind ai" in (win32gui.GetWindowText(h) or "").lower():
+                            t = (win32gui.GetWindowText(h) or "").lower()
+                            if win32gui.IsWindowVisible(h) and ("checkpoint 64" in t or "chessmind ai" in t):
                                 win32gui.ShowWindow(h, win32con.SW_MINIMIZE)
                             return True
                         win32gui.EnumWindows(_min, None)
@@ -1056,7 +1083,8 @@ def _make_handler(service: ChessBridgeService):
                             ctypes.windll.user32.SetProcessDPIAware()
                             moved_done = [False]
                             def _mv(h, _):
-                                if not moved_done[0] and win32gui.IsWindowVisible(h) and "chessmind ai" in (win32gui.GetWindowText(h) or "").lower():
+                                t = (win32gui.GetWindowText(h) or "").lower()
+                                if not moved_done[0] and win32gui.IsWindowVisible(h) and ("checkpoint 64" in t or "chessmind ai" in t):
                                     l, t, _, _ = win32gui.GetWindowRect(h)
                                     scale = launcher._dpi_scale(h)
                                     nx = l + round(dx * scale)

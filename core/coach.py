@@ -268,25 +268,36 @@ def classify_move(
     win_loss = 0.0 if played_move == best_move else max(0.0, w_best - w_after)
     best_gap = w_best - w_second if second_cp is not None else 0.0
 
-    # Book: early non-tactical opening theory moves near equal evaluation (first 5 full moves).
+    # Book: standard first moves (moves 1-2) or recognized main-line opening theory.
     piece = board_before.piece_at(played_move.from_square)
     ply_est = (board_before.fullmove_number - 1) * 2 + (0 if board_before.turn == chess.WHITE else 1)
+    in_theory = False
+    if 4 <= ply_est < 8:
+        from core.openings import _DETECTION_INDEX
+        in_theory = (after.board_fen(), after.turn) in _DETECTION_INDEX
     if (
         not after.is_checkmate()
-        and ply_est < 10
+        and (ply_est < 4 or in_theory)
         and not is_sacrifice
         and piece is not None
         and piece.piece_type in (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.KING)
         and not board_before.is_capture(played_move)
         and not after.is_check()
-        and win_loss <= 1.8
-        and 40.0 <= w_after <= 65.0
+        and win_loss <= 1.5
+        and 42.0 <= w_after <= 62.0
     ):
         return "book"
 
-    # Brilliant: sound sacrifice only when the game was not already overwhelmingly won.
-    already_won = w_best >= 96.0 or (best_mate is not None and best_mate > 0 and best_mate <= 4) or best_cp >= 550
-    if not after.is_checkmate() and is_sacrifice and not already_won and win_loss <= 2.2 and w_after >= 52.0:
+    # Brilliant: real net sacrifice that was needed/impactful in a non-already-crushing game.
+    already_won = w_best >= 90.0 or (best_mate is not None and best_mate > 0) or best_cp >= 350
+    if (
+        not after.is_checkmate()
+        and is_sacrifice
+        and not already_won
+        and win_loss <= 1.6
+        and w_after >= 52.0
+        and (second_cp is None or best_gap >= 2.5)
+    ):
         return "brilliant"
 
     # Allowing forced mate from a non-mated position is always a blunder.
@@ -295,17 +306,18 @@ def classify_move(
 
     # Great Move: only strong move maintaining a large Win% edge over the 2nd choice.
     trivial_mate = best_mate is not None and best_mate <= 2 and w_second >= 95.0
-    if (played_move == best_move or win_loss <= 0.8) and second_cp is not None and best_gap >= 10.0 and not trivial_mate:
+    if (played_move == best_move or win_loss <= 0.6) and second_cp is not None and best_gap >= 10.0 and not trivial_mate:
         return "great"
 
     if after.is_checkmate() or played_move == best_move:
         return "best"
 
-    if win_loss <= 0.35 and (best_mate is None or (after_mate is not None and after_mate > 0)):
+    cp_drop = max(0, (best_cp or 0) - (after_cp or 0))
+    if cp_drop <= 2 and (best_mate is None or (after_mate is not None and after_mate <= best_mate)):
         return "best"
-    if win_loss <= 2.8:
+    if win_loss <= 2.6 or (cp_drop <= 25 and w_after >= 80.0 and (best_mate is None or best_mate > 4)):
         return "excellent"
-    if win_loss <= 6.2:
+    if win_loss <= 6.0:
         return "good"
 
     # Miss: missed a forced mate or clear winning edge while still not outright lost.

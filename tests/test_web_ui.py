@@ -51,7 +51,16 @@ def test_web_ui_server_pipeline(tmp_path):
     try:
         with _OPENER.open(f"{base}/", timeout=5) as r:
             html = r.read().decode("utf-8")
-            assert "GAME OUTLOOK" in html and "NVIDIA AI COACH" in html
+            assert "GAME OUTLOOK" in html and "AI COACH" in html
+            assert "NVIDIA AI COACH" not in html
+            assert "/favicon.ico" in html and "/logo.png" in html and 'aria-label="CheckPoint 64"' in html
+            assert 'class="header"' not in html and 'id="btn-min"' not in html and 'id="btn-close"' not in html
+        with _OPENER.open(f"{base}/favicon.ico", timeout=5) as r:
+            ico_bytes = r.read()
+            assert ico_bytes[:4] == b"\x00\x00\x01\x00" and len(ico_bytes) > 1000
+        with _OPENER.open(f"{base}/logo.png", timeout=5) as r:
+            png_bytes = r.read()
+            assert png_bytes[:8] == b"\x89PNG\r\n\x1a\n" and len(png_bytes) > 1000
             assert 'id="strat-best"' in html and 'id="strat-sac"' in html
             assert 'id="strat-dumb"' in html and 'id="elo-select"' in html
             assert 'id="grade-strip"' in html and 'id="opening-btn"' in html and 'id="opening-menu"' in html and 'id="opening-suggest"' in html

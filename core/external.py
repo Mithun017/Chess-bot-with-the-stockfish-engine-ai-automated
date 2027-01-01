@@ -649,7 +649,6 @@ def _poll_snapshot(hwnd, kind=None, white=True, prev=None, recognizer=None, trac
             if n_uia <= 1 and n_prev > n_uia:
                 recognizer = None
                 clear_board_cache()
-            uia_board, effective_white = _sync_orientation_and_advance(uia_board)
             det_w, new_rec = detect_orientation(frame, uia_board) if frame is not None else (None, None)
             if det_w is not None:
                 effective_white = det_w

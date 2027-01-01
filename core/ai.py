@@ -59,18 +59,18 @@ def request_advice(board, best_line, cfg, timeout=4.5):
         f"Stockfish best move: {san} ({chess.square_name(move.from_square)} to {chess.square_name(move.to_square)})\n"
         f"Eval: {score} (depth {best_line.depth})\n"
         f"Top line: {pv_san}\n"
-        "In 2 short plain-English sentences (max 38 words, no markdown), explain why this move is strong and give one clear piece/threat tip for the player."
+        "In 1-2 short, crisp sentences (max 28 words, plain text, no filler), state the exact tactical or positional reason for this move."
     )
     payload = {
         "model": model,
         "messages": [
             {
                 "role": "system",
-                "content": "You are a friendly, expert chess coach. Give clear, simple English move and piece advice in plain text with no markdown or bullet symbols.",
+                "content": "You are a concise chess coach. Explain moves clearly in 1-2 short sentences (under 28 words) with no markdown, bullets, or filler.",
             },
             {"role": "user", "content": prompt},
         ],
-        "max_tokens": 110,
+        "max_tokens": 72,
         "temperature": 0.2,
         "chat_template_kwargs": {"enable_thinking": False},
     }
@@ -85,7 +85,12 @@ def request_advice(board, best_line, cfg, timeout=4.5):
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     content = (data.get("choices") or [{}])[0].get("message", {}).get("content") or ""
-    return " ".join(content.strip().split())
+    text = " ".join(content.strip().split())
+    if len(text) > 190:
+        cut = text[:190]
+        last_dot = max(cut.rfind("."), cut.rfind("!"))
+        text = cut[:last_dot + 1].strip() if last_dot >= 45 else (cut.rsplit(" ", 1)[0].rstrip(",;:") + "...")
+    return text
 
 
 class Advisor(QObject):

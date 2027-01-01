@@ -3,9 +3,10 @@ import sys
 import time
 import traceback
 
+from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMessageBox
 from PyQt6.QtCore import QTimer
-from core.config import DATA, settings, binary
+from core.config import DATA, ROOT, settings, binary
 from core.launcher import browser, open_practice, open_web_panel, snap_side_by_side
 from ui.board import icon
 from ui.controller import Controller
@@ -113,7 +114,8 @@ def main():
 
     qt = QApplication(sys.argv)
     qt.setApplicationName("ChessMind AI")
-    qt.setWindowIcon(icon("n", True))
+    ico_path = ROOT / "icon.ico"
+    qt.setWindowIcon(QIcon(str(ico_path)) if ico_path.is_file() else icon("n", True))
 
     def failure(kind, error, tb):
         logging.error("".join(traceback.format_exception(kind, error, tb)))

@@ -171,32 +171,33 @@ def _material_balance(board, color):
 
 
 def is_sacrifice(board, move, reply=None):
-    """Return True if playing move puts material at risk on enemy-controlled squares or over 1 reply."""
+    """Return True only for genuine net material sacrifices (not simple captures or defended trades)."""
     piece = board.piece_at(move.from_square)
     if piece is None:
         return False
     moving_val = _PIECE_VALUES.get(piece.piece_type, 0)
+    if moving_val < 3:
+        return False
     captured = board.piece_at(move.to_square)
     cap_val = 1 if board.is_en_passant(move) else (_PIECE_VALUES.get(captured.piece_type, 0) if captured else 0)
+    if board.is_capture(move) and moving_val <= cap_val + 1:
+        return False
     after = board.copy(stack=False)
     after.push(move)
-    enemy = not board.turn
-    # Direct material sacrifice onto an enemy square with legal capture losing material unless countered.
+    if reply is not None and reply in after.legal_moves:
+        after_reply = after.copy(stack=False)
+        after_reply.push(reply)
+        if _material_balance(after_reply, board.turn) <= _material_balance(board, board.turn) - 2:
+            return True
     legal_captures = [r for r in after.legal_moves if r.to_square == move.to_square]
-    if moving_val - cap_val >= 1 and legal_captures:
+    if moving_val - cap_val >= 2 and legal_captures:
         attackers = [
             _PIECE_VALUES.get(after.piece_type_at(r.from_square), 9)
             for r in legal_captures
         ]
         cheapest_attacker = min(attackers)
         defended = after.is_attacked_by(board.turn, move.to_square)
-        if (not defended and moving_val > cap_val) or cheapest_attacker < moving_val:
-            return True
-    # Temporary tactical sacrifice over the first opponent reply in the PV.
-    if reply is not None and reply in after.legal_moves:
-        after_reply = after.copy(stack=False)
-        after_reply.push(reply)
-        if _material_balance(after_reply, board.turn) <= _material_balance(board, board.turn) - 1:
+        if (not defended) or cheapest_attacker < moving_val:
             return True
     return False
 
